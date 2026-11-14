@@ -12,7 +12,6 @@ import remoteMain from "@electron/remote/main";
 import {killPlayers, startVideoServer} from "./videoPlayer";
 
 remoteMain.initialize();
-process.env.VLC_PLUGIN_PATH = "/usr/lib/vlc/plugins";
 
 let secondaryWindows: Array<BrowserWindow> = [];
 

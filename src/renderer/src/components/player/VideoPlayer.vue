@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import {onMounted, type PropType, ref, watch} from "vue";
+import type PlayerController from "@renderer/components/player/playerController";
 
 const props = defineProps({
   controller: {
-    type: Object as PropType<{init: (el: HTMLVideoElement | undefined) => void} | undefined>,
+    type: Object as PropType<PlayerController | undefined>,
     required: true
   }
 });

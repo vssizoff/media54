@@ -11,6 +11,10 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - resources/**
+  # ffmpeg/ffprobe binaries must be real files: child_process.spawn cannot
+  # execute them from inside the asar archive (see unpacked() in src/main/ffmpeg.ts)
+  - '**/node_modules/@ffmpeg-installer/**'
+  - '**/node_modules/@ffprobe-installer/**'
 win:
   executableName: media54
   target:

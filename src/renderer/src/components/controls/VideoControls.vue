@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import {onMounted, ref, watch} from "vue";
+import {onBeforeUnmount, onMounted, ref, watch} from "vue";
 import Controls from "./Controls.vue";
+import PlayerController from "@renderer/components/player/playerController";
 
 const props = defineProps({
   src: {
@@ -24,7 +25,16 @@ const emit = defineEmits<{
   (e: "close"): void
 }>();
 
-const audioRef = ref<HTMLAudioElement | null>(null);
+// Audio for the presenter comes from a dedicated ffmpeg audio session:
+// unsupported codecs (AC3, DTS, ...) inside mkv/mov/avi decode fine this way.
+const audioController = new PlayerController("audio");
+const audioEl = ref<HTMLAudioElement | null>(null);
+
+// Mini-video preview: a heavily compressed proxy generated once in the
+// main process, so scrubbing stays instant even on multi-GB sources.
+const preview = ref<HTMLVideoElement | null>(null);
+const previewSrc = ref<string | null>(null);
+
 const currentTime = ref(0);
 const volume = ref(props.volume ?? 1);
 const duration = ref(0);
@@ -38,7 +48,7 @@ function updatePlaying(playing: boolean) {
   emit('update:playing', playing);
   if (playing) {
     emit("open");
-    audioRef.value?.play();
+    void audioController.play();
     visible.value = true;
     if (props.opened) {
       window.electron.ipcRenderer.invoke("slide", {type: "resume"});
@@ -55,7 +65,7 @@ function updatePlaying(playing: boolean) {
     }
   }
   else {
-    audioRef.value?.pause();
+    audioController.pause();
     if (props.opened) window.electron.ipcRenderer.invoke("slide", {type: "pause"});
   }
 }
@@ -71,7 +81,6 @@ function updateVisible(visible_: boolean): void {
         fileType: "video",
         play: props.playing
       });
-      console.log("open");
       emit("open");
     }
   }
@@ -83,62 +92,90 @@ function updateVisible(visible_: boolean): void {
 
 function playAudio() {
   emit('update:playing', true);
-  audioRef.value?.play();
+  void audioController.play();
   visible.value = true;
 }
 
 watch(volume, value => {
-  if (audioRef.value) audioRef.value.volume = value;
+  audioController.setVolume(value);
 });
 
-function onTimeUpdate() {
-  if (audioRef.value) currentTime.value = audioRef.value.currentTime
-}
-
-function onLoadedMetadata() {
-  if (audioRef.value) duration.value = audioRef.value.duration
-}
-
 function seek(value: number) {
-  if (audioRef.value) {
-    audioRef.value.currentTime = value;
-    if (props.opened) window.electron.ipcRenderer.invoke("slide", {
-      type: "seek",
-      timecode: value,
-    });
-  }
+  currentTime.value = value;
+  void audioController.seekTo(value);
+  if (props.opened) window.electron.ipcRenderer.invoke("slide", {
+    type: "seek",
+    timecode: value,
+  });
   if (preview.value) preview.value.currentTime = value;
 }
 
 const fadeTimeout = 1;
 
 function fadeIn(left: number = 1000) {
-  if (left <= 0) return;
-  if (audioRef.value) audioRef.value.volume = (1000 - left) / 1000 * volume.value;
+  if (left <= 0) {
+    audioController.setVolume(volume.value);
+    return;
+  }
+  audioController.setVolume((1000 - left) / 1000 * volume.value);
   setTimeout(() => fadeIn(left - 2), fadeTimeout);
 }
 
 function fadeOutPause(left: number = 1000) {
   if (left <= 0) {
-    audioRef.value?.pause();
+    audioController.pause();
     updatePlaying(false);
-    if (audioRef.value) audioRef.value.volume = volume.value;
+    audioController.setVolume(volume.value);
     return;
   }
-  if (audioRef.value) audioRef.value.volume = left / 1000 * volume.value;
+  audioController.setVolume(left / 1000 * volume.value);
   setTimeout(() => fadeOutPause(left - 2), fadeTimeout);
 }
 
-const preview = ref<HTMLVideoElement | null>(null);
-
 function revertPreview() {
-  if (preview.value) preview.value.currentTime = 10;
+  if (preview.value) preview.value.currentTime = Math.min(10, duration.value || 10);
 }
 
-onMounted(() => {
-  setTimeout(() => {
-    revertPreview();
-  }, 0.1);
+let timeTicker: ReturnType<typeof setInterval> | null = null;
+
+onMounted(async () => {
+  audioController.init(audioEl.value ?? undefined);
+  audioController.onEnded = () => {
+    if (audioController.currentTime >= duration.value - 0.5) updatePlaying(false);
+  };
+  timeTicker = setInterval(() => {
+    const t = audioController.currentTime;
+    if (t && !Number.isNaN(t)) currentTime.value = t;
+  }, 250);
+
+  try {
+    await audioController.create(props.src);
+    duration.value = audioController.duration || 0;
+    audioController.setVolume(volume.value);
+  } catch (e) {
+    console.error("[video-controls] audio init failed:", e);
+  }
+
+  // preview proxy generation is queued lazily; resolve when it's ready
+  window.electron.ipcRenderer.invoke("player-preview", props.src)
+      .then((url: string | null) => {
+        previewSrc.value = url;
+        setTimeout(revertPreview, 100);
+      })
+      .catch(() => {});
+});
+
+onBeforeUnmount(() => {
+  if (timeTicker) clearInterval(timeTicker);
+  void audioController.cleanup();
+});
+
+watch(() => props.src, async (newSrc) => {
+  await audioController.changeSource(newSrc);
+  duration.value = audioController.duration || 0;
+  window.electron.ipcRenderer.invoke("player-preview", newSrc)
+      .then((url: string | null) => previewSrc.value = url)
+      .catch(() => {});
 });
 </script>
 
@@ -146,14 +183,12 @@ onMounted(() => {
   <div class="audio-player">
     <audio
         v-if="props.src"
-        ref="audioRef"
-        :src="props.src"
-        @timeupdate="onTimeUpdate"
-        @loadedmetadata="onLoadedMetadata"
+        ref="audioEl"
+        loop="false"
     />
     <div class="preview">
       <video muted ref="preview" @click="revertPreview">
-        <source :src="src">
+        <source :src="previewSrc ?? src">
       </video>
     </div>
     <Controls
@@ -170,7 +205,7 @@ onMounted(() => {
         :duration="duration"
         v-model:volume="volume"
         @disableDrag="emit('disableDrag')"
-        @fadeIn="audioRef?.play(); emit('update:playing', true); fadeIn()"
+        @fadeIn="audioController.play(); emit('update:playing', true); fadeIn()"
         @fadeOutPause="fadeOutPause"
         @volumeChanged="emit('update:volume', volume)"
     />

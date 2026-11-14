@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import {onMounted, ref, useTemplateRef, watch} from "vue";
+import {onBeforeUnmount, onMounted, ref, useTemplateRef} from "vue";
+import PlayerController from "@renderer/components/player/playerController";
+import VideoPlayer from "@renderer/components/player/VideoPlayer.vue";
 
-const videoComponent = useTemplateRef<HTMLVideoElement>("videoComponent");
+const container = useTemplateRef<HTMLElement>("container");
 
 const src = ref("");
 const type = ref("");
 const currentTime = ref(0);
 const currentSlide = ref(0);
+
+// One video pipeline per slide surface. Multiple windows run this same
+// component, but they all attach to the single shared ffmpeg session in the
+// main process, so the projector output and the presenter preview never
+// spawn duplicate transcoders.
+const videoController = new PlayerController("video");
 
 type CommandType = {
   type: "open",
@@ -25,62 +33,65 @@ type CommandType = {
   slide: number
 };
 
-onMounted(async () => {
-  // const wjs = await import('wcjs-player');
-  // console.log(wjs);
-  window.electron.ipcRenderer.on("slide", (_, command: CommandType) => {
-    console.log(command);
+let commandQueue: Promise<void> = Promise.resolve();
+function runCommand(command: CommandType) {
+  commandQueue = commandQueue.then(async () => {
     if (command.type === "open") {
-      videoComponent.value?.pause();
+      if (command.fileType !== "video") await videoController.detach();
+      type.value = command.fileType;
       src.value = "";
-      type.value = "";
-      setTimeout(() => {
-        src.value = command.file;
-        type.value = command.fileType;
-        if (command.fileType === "video") {
-          currentTime.value = command.timecode;
-          setTimeout(async () => {
-            console.log(videoComponent.value);
-            if (videoComponent.value) videoComponent.value.currentTime = currentTime.value;
-            if (command.play) videoComponent.value?.play();
-          }, 0.1);
+      await new Promise(r => setTimeout(r, 50));
+      src.value = command.file;
+      if (command.fileType === "video") {
+        currentTime.value = command.timecode;
+        try {
+          await videoController.create(command.file);
+          await videoController.open(command.timecode, command.play);
+        } catch (e) {
+          console.error("[slide] video open failed:", e);
         }
-        if (command.fileType === "pdf") {
-          currentSlide.value = command.slide;
-        }
-      }, 0.1);
+      }
+      if (command.fileType === "pdf") {
+        currentSlide.value = command.slide ?? 0;
+      }
     }
     if (command.type === "close") {
-      videoComponent.value?.pause();
+      await videoController.detach();
       src.value = "";
       type.value = "";
     }
     if (command.type === "pause") {
-      videoComponent.value?.pause();
+      videoController.pause();
     }
     if (command.type === "resume") {
-      videoComponent.value?.play();
+      void videoController.play();
     }
     if (command.type === "seek") {
       currentTime.value = command.timecode;
+      if (type.value === "video") void videoController.seekTo(command.timecode);
     }
     if (command.type === "pdfSlide") {
       currentSlide.value = command.slide;
     }
   });
+}
+
+onMounted(async () => {
+  window.electron.ipcRenderer.on("slide", (_, command: CommandType) => {
+    console.log(command);
+    runCommand(command);
+  });
 });
 
-watch(currentTime, value => {
-  if (videoComponent.value) videoComponent.value.currentTime = value;
+onBeforeUnmount(() => {
+  void videoController.cleanup();
 });
 </script>
 
 <template>
   <div>
     <main ref="container">
-      <video v-if="type === 'video'" ref="videoComponent" muted height="auto">
-        <source :src="src">
-      </video>
+      <VideoPlayer v-show="type === 'video'" :controller="videoController"/>
       <img v-if="type === 'image'" :src="src">
       <img v-if="type === 'pdf'" :src="`${src}/${currentSlide}.png`">
     </main>

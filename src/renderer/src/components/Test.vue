@@ -2,28 +2,26 @@
   <div class="player-container">
     <div class="video-wrapper">
       <VideoPlayer class="video-element" :controller="controller"/>
-      <div v-if="controller?.isLoading" class="loading-overlay">Буферизация...</div>
+      <div v-if="ui.loading" class="loading-overlay">Буферизация...</div>
     </div>
 
     <div class="controls">
-      <button @click="togglePlay" :disabled="!controller?.isReady">
-        {{ controller?.isPlaying ? '⏸' : '▶' }}
+      <button @click="togglePlay" :disabled="!ui.ready">
+        {{ ui.playing ? '⏸' : '▶' }}
       </button>
-<!--      <button @click="stop" :disabled="!isReady">⏹</button>-->
 
       <input
           type="range"
-          :value="controller?.currentTime"
-          :max="controller?.duration ?? 0"
+          :value="ui.time"
+          :max="ui.duration"
           step="0.1"
-          :disabled="!controller?.isReady"
-          @input="onSeekInput"
+          :disabled="!ui.ready"
           @change="onSeekChange"
           class="seek-bar"
       />
 
       <span class="time-display">
-        {{ formatTime(controller?.currentTime) }} / {{ formatTime(controller?.duration) }}
+        {{ formatTime(ui.time) }} / {{ formatTime(ui.duration) }}
       </span>
 
       <button @click="toggleMute">
@@ -34,7 +32,7 @@
 </template>
 
 <script setup lang="ts">
-import {onMounted, onUnmounted, ref, watch} from 'vue';
+import {computed, onMounted, onUnmounted, ref, shallowRef, watch} from 'vue';
 import PlayerController from "@renderer/components/player/playerController";
 import VideoPlayer from "@renderer/components/player/VideoPlayer.vue";
 
@@ -49,33 +47,52 @@ const props = defineProps({
   }
 });
 
-const videoPlayer = ref<HTMLVideoElement>();
 const isMuted = ref(false);
-const controller = ref<PlayerController>(new PlayerController());
+const tick = ref(0);
+// plain class instance: Vue must not proxy it (private fields, identity),
+// so keep it in a shallowRef and re-render from a ticker (same pattern as
+// VideoControls polling currentTime)
+const controller = shallowRef(new PlayerController('video'));
+let ticker: ReturnType<typeof setInterval> | null = null;
+
+const ui = computed(() => {
+  void tick.value;
+  const c = controller.value;
+  return {
+    ready: c.isReady,
+    playing: c.isPlaying,
+    loading: c.isLoading,
+    time: c.currentTime,
+    duration: c.duration
+  };
+});
 
 onMounted(async () => {
   await controller.value.create(props.filePath);
+  await controller.value.open(0, true);
+  ticker = setInterval(() => (tick.value = Date.now()), 250);
+});
+
+onUnmounted(() => {
+  if (ticker) clearInterval(ticker);
+  controller.value.cleanup();
 });
 
 function togglePlay() {
   controller.value.toggle();
 }
 
-function onSeekInput() {
-  controller.value.seekInput()
-}
-
-async function onSeekChange(event) {
-  await controller.value.seekChange(Number(event.target.value));
+async function onSeekChange(event: Event) {
+  const value = Number((event.target as HTMLInputElement).value);
+  await controller.value.seekTo(value);
 }
 
 function toggleMute() {
-  if (!videoPlayer.value) return;
-  videoPlayer.value.muted = !videoPlayer.value.muted;
-  isMuted.value = videoPlayer.value.muted;
+  isMuted.value = !isMuted.value;
+  controller.value.setMuted(isMuted.value);
 }
 
-function formatTime(seconds) {
+function formatTime(seconds?: number) {
   if (!seconds || !isFinite(seconds)) return '0:00';
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
@@ -87,11 +104,8 @@ function formatTime(seconds) {
 }
 
 watch(() => props.filePath, async newPath => {
-  controller.value.changeSource(newPath);
-});
-
-onUnmounted(() => {
-  controller.value.cleanup();
+  await controller.value.changeSource(newPath);
+  await controller.value.open(0, true);
 });
 </script>
 
