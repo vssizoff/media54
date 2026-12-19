@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "tauri": "bun run --bun tauri-cli",
+    "tauri": "bun scripts/tauri.mjs",
     "tauri:dev": "bun run tauri dev",
     "tauri:build": "bun run tauri build",
     "runtime:fetch": "bun scripts/fetch-runtime.mjs",
