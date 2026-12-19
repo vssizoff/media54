@@ -87,22 +87,73 @@ fn set_active_collection(state: &AppState, collection_id: &str) {
     *state.active_collection.lock().unwrap() = Some(collection_id.to_string());
 }
 
-fn projector_helper_path() -> PathBuf {
+/// Имя исполняемого файла Qt-helper'а зависит от платформы.
+#[cfg(windows)]
+const PROJECTOR_HELPER_NAME: &str = "media54-projector-helper.exe";
+#[cfg(not(windows))]
+const PROJECTOR_HELPER_NAME: &str = "media54-projector-helper";
+
+fn projector_helper_path(app: &AppHandle) -> PathBuf {
     if let Some(path) = std::env::var_os("MEDIA54_PROJECTOR_HELPER").map(PathBuf::from) {
         return path;
     }
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("media54-projector-helper");
-            if candidate.is_file() {
-                return candidate;
-            }
+            candidates.push(dir.join(PROJECTOR_HELPER_NAME));
+            candidates.push(dir.join("projector").join(PROJECTOR_HELPER_NAME));
+            candidates.push(
+                dir.join("resources")
+                    .join("projector")
+                    .join(PROJECTOR_HELPER_NAME),
+            );
+        }
+    }
+    // Linux deb/AppImage: ресурсы лежат в /usr/lib/<name>/ (или $APPDIR/usr/lib/<name>/).
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("projector").join(PROJECTOR_HELPER_NAME));
+        candidates.push(resource_dir.join(PROJECTOR_HELPER_NAME));
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate;
         }
     }
     option_env!("MEDIA54_PROJECTOR_HELPER")
         .map(PathBuf::from)
         .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("media54-projector-helper"))
+        .unwrap_or_else(|| PathBuf::from(PROJECTOR_HELPER_NAME))
+}
+
+/// Ищет внешнюю утилиту (mpv/ffmpeg/ffprobe/pdftoppm/pdfinfo):
+/// `MEDIA54_BIN_DIR` → `<каталог exe>/bin` (ресурс установщика/portable) →
+/// `<каталог exe>/resources/bin` → путь из dev-сборки → системный `PATH`.
+pub fn runtime_binary(tool: &str) -> PathBuf {
+    let file_name = if cfg!(windows) {
+        format!("{tool}.exe")
+    } else {
+        tool.to_string()
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("MEDIA54_BIN_DIR") {
+        dirs.push(PathBuf::from(dir));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.join("bin"));
+            dirs.push(dir.join("resources").join("bin"));
+        }
+    }
+    if let Some(dir) = option_env!("MEDIA54_RUNTIME_BIN") {
+        dirs.push(PathBuf::from(dir));
+    }
+    for dir in dirs {
+        let candidate = dir.join(&file_name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(file_name)
 }
 
 fn open_projector_native(
@@ -112,13 +163,21 @@ fn open_projector_native(
     name: &str,
     geometry: (i32, i32, u32, u32),
 ) -> Result<ProjectorWindow, String> {
-    if !cfg!(target_os = "linux") {
-        return Err("Qt-проектор доступен только в Linux (X11/XWayland)".into());
+    if !cfg!(any(target_os = "linux", target_os = "windows")) {
+        return Err("Qt-проектор поддерживается в Windows и Linux (X11/XWayland)".into());
     }
     let (x, y, width, height) = geometry;
-    let mut command = Command::new(projector_helper_path());
+    let helper_path = projector_helper_path(app);
+    let mut command = Command::new(&helper_path);
     #[cfg(target_os = "linux")]
     command.env("QT_QPA_PLATFORM", "xcb");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // Не показывать консоль helper'а при запуске из GUI-приложения.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut child = command
         .args([
             index.to_string(),
@@ -135,7 +194,7 @@ fn open_projector_native(
         .map_err(|e| {
             format!(
                 "Не удалось запустить Qt projector helper ({}): {e}",
-                projector_helper_path().display()
+                helper_path.display()
             )
         })?;
     let stdout = child.stdout.take().unwrap();
@@ -183,7 +242,11 @@ fn open_projector_native(
     let Ok(Some(handle)) = result.recv_timeout(std::time::Duration::from_secs(3)) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err("Qt не создал окно проектора. Проверьте X11/XWayland и Qt xcb.".into());
+        return Err(
+            "Qt не создал окно проектора. Проверьте установку Qt и платформенный плагин \
+             (xcb на Linux, windows на Windows)."
+                .into(),
+        );
     };
     let input = child.stdin.take().unwrap();
     Ok(ProjectorWindow {

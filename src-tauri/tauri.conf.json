@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "bun run --bun dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "bun run --bun build",
+    "beforeBuildCommand": "bun run --bun build && bun run runtime:fetch",
     "frontendDist": "../dist"
   },
   "app": {
@@ -33,7 +33,7 @@
     "active": true,
     "targets": "all",
     "icon": [
-      "icons/icon.png"
+      "icons/icon.ico"
     ]
   }
 }

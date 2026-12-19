@@ -6,5 +6,7 @@ out
 *.log*
 src-tauri/target
 src-tauri/gen
+native/runtime
+dist-portable
 bun.lock
 src-tauri/Cargo.lock

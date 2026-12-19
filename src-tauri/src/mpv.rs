@@ -184,6 +184,7 @@ pub struct PlayerRuntime {
     /// Длительность трека; уточняется из mpv в poll_loop.
     pub duration: Mutex<f64>,
     pub is_video: bool,
+    #[cfg_attr(windows, allow(dead_code))]
     ipc_path: String,
     ipc: Mutex<MpvIpc>,
     child: Mutex<Child>,
@@ -321,7 +322,7 @@ pub fn spawn_player(
     let ipc_path = format!("/tmp/media54-mpv-{}.sock", token);
     #[cfg(windows)]
     let ipc_path = format!(r"\\.\pipe\media54-mpv-{}", token);
-    let mut cmd = Command::new("mpv");
+    let mut cmd = Command::new(crate::runtime_binary("mpv"));
     cmd.arg("--no-config")
         .arg("--no-terminal")
         .arg("--idle=no")
@@ -413,6 +414,7 @@ pub struct ProjectorVideo {
     child: Child,
     ipc: MpvIpc,
     paused: bool,
+    #[cfg_attr(windows, allow(dead_code))]
     socket: String,
 }
 
@@ -423,7 +425,7 @@ impl ProjectorVideo {
         let socket = format!("/tmp/media54-output-{token}.sock");
         #[cfg(windows)]
         let socket = format!(r"\\.\pipe\media54-output-{token}");
-        let mut command = Command::new("mpv");
+        let mut command = Command::new(crate::runtime_binary("mpv"));
         #[cfg(target_os = "linux")]
         command.arg("--gpu-context=x11egl");
         let mut child = command

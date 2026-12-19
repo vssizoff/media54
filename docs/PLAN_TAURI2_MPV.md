@@ -80,8 +80,11 @@
 
 - Master `mpv` запускается на трек с `--vo=null` (видео не открывает своё окно), владеет звуком, limiter/fade и позицией.
 - Каждое открытое Qt-окно получает отдельный беззвучный `mpv` с `--wid=<X11 window id>` для видео. Это даёт плавный GPU-вывод, но означает отдельный decoder на каждый видео-проектор.
-- Qt helper собирается из `native/projector-helper` через `build.rs` (Qt6 + CMake) и копируется рядом с бинарником приложения. Требуется X11/XWayland (`QT_QPA_PLATFORM=xcb`).
-- Windows-версия Qt helper и упаковка helper в дистрибутив пока не сделаны.
+- Qt helper собирается из `native/projector-helper` через `build.rs` (Qt6 + CMake) и копируется рядом с бинарником приложения (на Windows — `media54-projector-helper.exe`). На Linux требуется X11/XWayland (`QT_QPA_PLATFORM=xcb`), на Windows используется нативная платформа `windows`; `HWND` helper'а передаётся mpv через `--wid`.
+- На Linux helper упаковывается в ресурсы бандла (`src-tauri/tauri.linux.conf.json`: `gen/projector-qt/` → `projector/`, установка в `/usr/lib/Media54/projector/`); приложение ищет его в том числе в `resource_dir` (`/usr/lib/<name>` или `$APPDIR/usr/lib/<name>`). Мультимедиа-утилиты (`mpv`, `ffmpeg`/`ffprobe`, `poppler-utils`) на Linux берутся из `PATH`; инструкция по установке — в `README.md`.
+- На Windows helper собирается как GUI-приложение (без консольного окна), команды из stdin читаются фоновым потоком, `CREATE_NO_WINDOW` используется при запуске из Tauri. `build.rs` автоматически запускает `windeployqt` и складывает helper + Qt DLL/плагины в `src-tauri/gen/projector-qt`, откуда они попадают в ресурсы установщика (`projector/`).
+- Windows-рантайм (`mpv`, `ffmpeg`, `ffprobe`, `poppler` `pdftoppm`/`pdfinfo`) скачивается командой `bun run runtime:fetch` (также вызывается в `beforeBuildCommand`) в `native/runtime/win64/bin` и пакуется в ресурсы установщика (`bin/`). Приложение ищет утилиты в `MEDIA54_BIN_DIR`, `<exe>/bin`, `<exe>/resources/bin`, затем в `PATH`.
+- Portable-сборка: `bun run portable:build` (или `bun run portable:pack` после `tauri build`) создаёт в `dist-portable/` каталог `Media54/`, zip и один self-extracting exe `Media54_<version>_x64_portable.exe`, содержащие exe приложения, `bin/` и `projector/`.
 - Вместо pdfium используется системный `pdftoppm`/`pdfinfo`; вместо `image` crate — `ffmpeg`/системные утилиты.
 
 ### Окна Tauri
@@ -106,7 +109,7 @@
 ```
 src-tauri/
   Cargo.toml
-  build.rs             // сборка Qt projector helper (Linux)
+  build.rs             // сборка Qt projector helper (Linux/Windows)
   tauri.conf.json
   capabilities/default.json
   src/
@@ -502,7 +505,7 @@ DTO и типы продублировать в `src/api/types.ts` вручну�
 - [ ] Импорт/экспорт `.m54.zip` (туда-обратно), защита от path traversal, прогресс.
 - [ ] Изображения и PDF-презентации выводятся в выбранный монитор; block/close работают; пустой/остановленный projector остаётся чёрным; Preview не запускает второй декодер.
 - [ ] Видео играет при 0, 1 и нескольких открытых проекторах; открытие/закрытие projector не прерывает воспроизведение.
-- [ ] Linux: сборка запускается; Qt helper собирается и находится рядом с бинарником; есть понятные ошибки при отсутствии mpv/ffmpeg/pdftoppm/Qt/XWayland. Windows-сборка — отдельный незакрытый пункт.
+- [ ] Linux и Windows: сборка запускается; Qt helper собирается и находится рядом с бинарником (`media54-projector-helper` / `media54-projector-helper.exe`); есть понятные ошибки при отсутствии mpv/ffmpeg/pdftoppm/Qt/XWayland. Windows MSI/NSIS включают Qt DLL helper'а и `mpv`/`ffmpeg`/`ffprobe`/`poppler`; portable exe/zip содержит всё необходимое.
 
 ---
 

@@ -37,7 +37,7 @@ pub fn classify_ext(path: &str) -> String {
 
 /// Запускает `ffprobe` и извлекает длительность, кодеки, размеры, наличие аудио.
 pub fn probe_media(path: &Path) -> Result<MediaMeta, String> {
-    let output = Command::new("ffprobe")
+    let output = Command::new(crate::runtime_binary("ffprobe"))
         .args([
             "-v",
             "quiet",
@@ -106,7 +106,7 @@ pub fn pdf_page_count(path: &Path) -> u32 {
             .unwrap_or(1)
             .max(1);
     }
-    let output = Command::new("pdfinfo").arg(path).output();
+    let output = Command::new(crate::runtime_binary("pdfinfo")).arg(path).output();
     if let Ok(out) = output {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout);
@@ -124,7 +124,7 @@ pub fn pdf_page_count(path: &Path) -> u32 {
 }
 
 fn run_checked(bin: &str, args: &[&str]) -> Result<(), String> {
-    let output = Command::new(bin)
+    let output = Command::new(crate::runtime_binary(bin))
         .args(args)
         .output()
         .map_err(|e| format!("{bin} spawn: {e}"))?;
@@ -356,7 +356,7 @@ pub fn ensure_waveform(
         .as_ref()
         .ok_or_else(|| "item has no source".to_string())?;
     let media = resolve_item_path(dir, src);
-    let output = Command::new("ffmpeg")
+    let output = Command::new(crate::runtime_binary("ffmpeg"))
         .args([
             "-v",
             "error",
