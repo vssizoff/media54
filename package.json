@@ -11,6 +11,9 @@
     "tauri": "bun run --bun tauri-cli",
     "tauri:dev": "bun run tauri dev",
     "tauri:build": "bun run tauri build",
+    "runtime:fetch": "bun scripts/fetch-runtime.mjs",
+    "portable:build": "bun run tauri build && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
+    "portable:pack": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
     "tauri-cli": "tauri"
   },
   "dependencies": {

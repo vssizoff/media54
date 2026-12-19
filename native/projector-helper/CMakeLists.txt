@@ -7,3 +7,10 @@ find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
 
 add_executable(media54-projector-helper main.cpp)
 target_link_libraries(media54-projector-helper PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
+
+if(WIN32)
+    # GUI-подсистема: helper не открывает лишнюю консоль при запуске из Tauri.
+    # В Qt6 WinMain-обёртка поставляется таргетом Qt6::EntryPointPrivate.
+    set_target_properties(media54-projector-helper PROPERTIES WIN32_EXECUTABLE TRUE)
+    target_link_libraries(media54-projector-helper PRIVATE Qt6::EntryPointPrivate)
+endif()

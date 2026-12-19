@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../native/runtime/win64/bin/": "bin/",
+      "gen/projector-qt/": "projector/"
+    }
+  }
+}
