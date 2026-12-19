@@ -26,6 +26,24 @@ fn find_windeployqt() -> Option<PathBuf> {
     None
 }
 
+/// Linux: кладёт helper в `gen/projector-qt` для упаковки в ресурсы
+/// deb/AppImage/rpm (`/usr/lib/<name>/projector/media54-projector-helper`).
+fn stage_linux_helper(helper: &Path) {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let stage = manifest.join("gen").join("projector-qt");
+    if let Err(error) = std::fs::create_dir_all(&stage) {
+        println!("cargo:warning=Не удалось создать {}: {error}", stage.display());
+        return;
+    }
+    let staged_helper = stage.join("media54-projector-helper");
+    if let Err(error) = std::fs::copy(helper, &staged_helper) {
+        println!(
+            "cargo:warning=Не удалось скопировать projector helper в {}: {error}",
+            staged_helper.display()
+        );
+    }
+}
+
 /// Готовит каталог `gen/projector-qt` для упаковки в Tauri resources:
 /// helper + Qt DLL/плагины, необходимые ему для запуска без установленного Qt.
 fn stage_windows_qt(helper: &Path) {
@@ -70,20 +88,22 @@ fn stage_windows_qt(helper: &Path) {
 
 fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    if target_os == "windows" {
+    if matches!(target_os.as_str(), "linux" | "windows") {
         // tauri_build проверяет существование путей из bundle.resources до
         // того, как мы успеем собрать helper и разложить Qt/рантайм.
         if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
             let manifest = PathBuf::from(manifest);
             let _ = std::fs::create_dir_all(manifest.join("gen").join("projector-qt"));
-            let _ = std::fs::create_dir_all(
-                manifest
-                    .join("..")
-                    .join("native")
-                    .join("runtime")
-                    .join("win64")
-                    .join("bin"),
-            );
+            if target_os == "windows" {
+                let _ = std::fs::create_dir_all(
+                    manifest
+                        .join("..")
+                        .join("native")
+                        .join("runtime")
+                        .join("win64")
+                        .join("bin"),
+                );
+            }
         }
     }
     tauri_build::build();
@@ -174,6 +194,8 @@ fn main() {
                 );
                 if target_os == "windows" {
                     stage_windows_qt(&helper);
+                } else if target_os == "linux" {
+                    stage_linux_helper(&helper);
                 }
             } else {
                 println!(

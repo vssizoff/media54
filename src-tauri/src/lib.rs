@@ -93,23 +93,30 @@ const PROJECTOR_HELPER_NAME: &str = "media54-projector-helper.exe";
 #[cfg(not(windows))]
 const PROJECTOR_HELPER_NAME: &str = "media54-projector-helper";
 
-fn projector_helper_path() -> PathBuf {
+fn projector_helper_path(app: &AppHandle) -> PathBuf {
     if let Some(path) = std::env::var_os("MEDIA54_PROJECTOR_HELPER").map(PathBuf::from) {
         return path;
     }
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for candidate in [
-                dir.join(PROJECTOR_HELPER_NAME),
-                dir.join("projector").join(PROJECTOR_HELPER_NAME),
+            candidates.push(dir.join(PROJECTOR_HELPER_NAME));
+            candidates.push(dir.join("projector").join(PROJECTOR_HELPER_NAME));
+            candidates.push(
                 dir.join("resources")
                     .join("projector")
                     .join(PROJECTOR_HELPER_NAME),
-            ] {
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
+            );
+        }
+    }
+    // Linux deb/AppImage: ресурсы лежат в /usr/lib/<name>/ (или $APPDIR/usr/lib/<name>/).
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        candidates.push(resource_dir.join("projector").join(PROJECTOR_HELPER_NAME));
+        candidates.push(resource_dir.join(PROJECTOR_HELPER_NAME));
+    }
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate;
         }
     }
     option_env!("MEDIA54_PROJECTOR_HELPER")
@@ -160,7 +167,8 @@ fn open_projector_native(
         return Err("Qt-проектор поддерживается в Windows и Linux (X11/XWayland)".into());
     }
     let (x, y, width, height) = geometry;
-    let mut command = Command::new(projector_helper_path());
+    let helper_path = projector_helper_path(app);
+    let mut command = Command::new(&helper_path);
     #[cfg(target_os = "linux")]
     command.env("QT_QPA_PLATFORM", "xcb");
     #[cfg(target_os = "windows")]
@@ -186,7 +194,7 @@ fn open_projector_native(
         .map_err(|e| {
             format!(
                 "Не удалось запустить Qt projector helper ({}): {e}",
-                projector_helper_path().display()
+                helper_path.display()
             )
         })?;
     let stdout = child.stdout.take().unwrap();
