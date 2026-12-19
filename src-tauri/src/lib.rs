@@ -661,31 +661,6 @@ async fn ensure_waveform(
 }
 
 #[tauri::command]
-async fn ensure_video_preview(
-    app: AppHandle,
-    collection_id: String,
-    item_id: String,
-) -> Result<String, String> {
-    let app2 = app.clone();
-    let cid = collection_id.clone();
-    let iid = item_id.clone();
-    let path = tauri::async_runtime::spawn_blocking(move || {
-        let state = app2.state::<AppState>();
-        let collection = store::ensure_loaded(&state, &cid)?;
-        let item = collection
-            .item(&iid)
-            .cloned()
-            .ok_or_else(|| "item not found".to_string())?;
-        let path = media::ensure_video_preview(&app2, &state.data_dir, &cid, &item)?;
-        Ok::<PathBuf, String>(path)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    store::allow_file(&app, &path);
-    Ok(path.to_string_lossy().to_string())
-}
-
-#[tauri::command]
 fn ensure_pdf_page(
     app: AppHandle,
     state: State<AppState>,
@@ -1467,7 +1442,6 @@ pub fn run() {
             collection_delete,
             import_files,
             ensure_waveform,
-            ensure_video_preview,
             ensure_pdf_page,
             collection_export_archive,
             collection_import_archive,

@@ -865,9 +865,7 @@ onBeforeUnmount(() => {
                   :collection-id="collectionId"
                   :item-id="stage.itemId"
                   :poster="stage.thumbPath"
-                  sync-player
                   mirror-blocked
-                  autoload
                 />
                 <div v-else-if="stage.blocked" class="stage-blocked">
                   <span>Заглушено</span>

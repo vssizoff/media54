@@ -51,8 +51,6 @@ export const api = {
     invoke<void>('import_files', { collectionId, paths, mode, sourceWindow }),
   ensureWaveform: (collectionId: string, itemId: string) =>
     invoke<number[]>('ensure_waveform', { collectionId, itemId }),
-  ensureVideoPreview: (collectionId: string, itemId: string) =>
-    invoke<string>('ensure_video_preview', { collectionId, itemId }),
   ensurePdfPage: (collectionId: string, itemId: string, page: number, width = 1920) =>
     invoke<string>('ensure_pdf_page', { collectionId, itemId, page, width }),
   exportArchive: (collectionId: string, dest: string, includeReferenced: boolean) =>

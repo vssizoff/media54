@@ -10,11 +10,9 @@ use crate::model::{Item, MediaMeta, Source};
 use crate::store::{collection_dir, resolve_item_path};
 use crate::AppState;
 use serde_json::Value;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Emitter;
 
 /// Определяет тип трека по расширению файла.
@@ -331,81 +329,6 @@ pub fn ensure_pdf_page(
     )?;
     let produced = PathBuf::from(format!("{}.jpg", prefix.to_string_lossy()));
     fs::rename(&produced, &out).map_err(|e| e.to_string())?;
-    crate::store::allow_file(app, &out);
-    Ok(out)
-}
-
-static PREVIEW_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-
-/// Generates (once) a tiny 320px muted preview proxy for the main-window
-/// video preview. Concurrent requests for the same item are serialized.
-pub fn ensure_video_preview(
-    app: &tauri::AppHandle,
-    data_dir: &Path,
-    collection_id: &str,
-    item: &Item,
-) -> Result<PathBuf, String> {
-    let src = item
-        .source
-        .as_ref()
-        .ok_or_else(|| "item has no source".to_string())?;
-    let dir = collection_dir(data_dir, collection_id);
-    let media = resolve_item_path(&dir, src);
-    if !media.exists() {
-        return Err(format!("Файл не найден: {}", media.display()));
-    }
-    let key = format!("{collection_id}:{}", item.id);
-    let lock = {
-        let mut map = PREVIEW_LOCKS
-            .get_or_init(|| Mutex::new(HashMap::new()))
-            .lock()
-            .unwrap();
-        map.entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    };
-    let _guard = lock.lock().unwrap();
-    let out_dir = dir.join("previews");
-    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-    let out = out_dir.join(format!("{}.mp4", item.id));
-    if out.exists() && fs::metadata(&out).map(|m| m.len() > 0).unwrap_or(false) {
-        crate::store::allow_file(app, &out);
-        return Ok(out);
-    }
-    let tmp = out_dir.join(format!("{}-tmp-{}.mp4", item.id, uuid::Uuid::new_v4()));
-    let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-i"])
-        .arg(&media)
-        .args([
-            "-vf",
-            "scale=320:-2",
-            "-r",
-            "5",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-crf",
-            "34",
-            "-g",
-            "25",
-            "-pix_fmt",
-            "yuv420p",
-            "-an",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&tmp)
-        .output()
-        .map_err(|e| format!("ffmpeg preview spawn: {e}"))?;
-    if !output.status.success() {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "ffmpeg preview failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     crate::store::allow_file(app, &out);
     Ok(out)
 }
