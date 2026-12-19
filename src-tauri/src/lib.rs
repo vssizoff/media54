@@ -170,7 +170,26 @@ fn open_projector_native(
     let helper_path = projector_helper_path(app);
     let mut command = Command::new(&helper_path);
     #[cfg(target_os = "linux")]
-    command.env("QT_QPA_PLATFORM", "xcb");
+    {
+        command.env("QT_QPA_PLATFORM", "xcb");
+        if let Some(helper_dir) = helper_path.parent() {
+            let plugins = helper_dir.join("plugins");
+            if plugins.is_dir() {
+                command.env("QT_PLUGIN_PATH", &plugins);
+                command.env("QT_QPA_PLATFORM_PLUGIN_PATH", plugins.join("platforms"));
+            }
+            let qt_libs = helper_dir.join("lib");
+            if qt_libs.is_dir() {
+                let mut paths = vec![qt_libs];
+                if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                    paths.extend(std::env::split_paths(&existing));
+                }
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    command.env("LD_LIBRARY_PATH", joined);
+                }
+            }
+        }
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;

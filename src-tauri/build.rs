@@ -26,6 +26,97 @@ fn find_windeployqt() -> Option<PathBuf> {
     None
 }
 
+/// Возвращает каталог Qt-плагинов из qmake6/qmake.
+fn qt_install_plugins() -> Option<PathBuf> {
+    for qmake in ["qmake6", "qmake"] {
+        let output = Command::new(qmake)
+            .args(["-query", "QT_INSTALL_PLUGINS"])
+            .output();
+        if let Ok(output) = output {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !path.is_empty() {
+                    return Some(PathBuf::from(path));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn qt_install_libs() -> Option<PathBuf> {
+    for qmake in ["qmake6", "qmake"] {
+        let output = Command::new(qmake)
+            .args(["-query", "QT_INSTALL_LIBS"])
+            .output();
+        if let Ok(output) = output {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !path.is_empty() {
+                    return Some(PathBuf::from(path));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Копирует xcb-плагин и libQt6XcbQpa рядом с helper'ом, чтобы он мог
+/// стартовать внутри AppImage, где linuxdeploy кладёт библиотеки Qt в
+/// `$APPDIR/usr/lib`, но не разворачивает плагины платформы.
+fn stage_linux_qt_plugins(stage: &Path) {
+    let Some(plugins) = qt_install_plugins() else {
+        println!("cargo:warning=qmake6/qmake не найден; Qt xcb plugin не будет упакован");
+        return;
+    };
+    let plugin_src = plugins.join("platforms").join("libqxcb.so");
+    if !plugin_src.is_file() {
+        println!(
+            "cargo:warning=Не найден Qt xcb plugin {}; проектор может не открыться в AppImage",
+            plugin_src.display()
+        );
+        return;
+    }
+    let plugin_dir = stage.join("plugins").join("platforms");
+    if let Err(error) = std::fs::create_dir_all(&plugin_dir) {
+        println!("cargo:warning=Не удалось создать {}: {error}", plugin_dir.display());
+        return;
+    }
+    if let Err(error) = std::fs::copy(&plugin_src, plugin_dir.join("libqxcb.so")) {
+        println!("cargo:warning=Не удалось скопировать Qt xcb plugin: {error}");
+    }
+    // Плагины GL-интеграции нужны xcb для ускоренного вывода; без них Qt
+    // откатывается на программный рендер, что для проектора допустимо.
+    let gl_src = plugins.join("xcbglintegrations");
+    if gl_src.is_dir() {
+        let gl_dst = stage.join("plugins").join("xcbglintegrations");
+        let _ = std::fs::create_dir_all(&gl_dst);
+        if let Ok(entries) = std::fs::read_dir(&gl_src) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) == Some("so") {
+                    if let Some(name) = path.file_name() {
+                        let _ = std::fs::copy(&path, gl_dst.join(name));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(libs) = qt_install_libs() {
+        let xcb_qpa = libs.join("libQt6XcbQpa.so.6");
+        if xcb_qpa.is_file() {
+            let lib_dst = stage.join("lib");
+            let _ = std::fs::create_dir_all(&lib_dst);
+            let _ = std::fs::copy(&xcb_qpa, lib_dst.join("libQt6XcbQpa.so.6"));
+        } else {
+            println!(
+                "cargo:warning=Не найден {}; xcb plugin может не загрузиться",
+                xcb_qpa.display()
+            );
+        }
+    }
+}
+
 /// Linux: кладёт helper в `gen/projector-qt` для упаковки в ресурсы
 /// deb/AppImage/rpm (`/usr/lib/<name>/projector/media54-projector-helper`).
 fn stage_linux_helper(helper: &Path) {
@@ -42,6 +133,7 @@ fn stage_linux_helper(helper: &Path) {
             staged_helper.display()
         );
     }
+    stage_linux_qt_plugins(&stage);
 }
 
 /// Готовит каталог `gen/projector-qt` для упаковки в Tauri resources:
