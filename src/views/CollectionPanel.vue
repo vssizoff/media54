@@ -1,0 +1,1432 @@
+<!--
+  CollectionPanel — редактор коллекции: список треков, импорт и drag-and-drop,
+  мультивыделение, контекстное меню, правая панель (сцена, дисплеи, мастер-
+  громкость, VU, Preview, закрытие сцены).
+--> 
+<script setup lang="ts">
+/**
+ * CollectionPanel — редактор одной коллекции: список треков, импорт,
+ * мультивыделение, drag-and-drop сортировка, контекстное меню и правая
+ * панель управления сценой/громкостью/VU.
+ *
+ * Компонент монтируется на активную вкладку. Все изменения коллекции
+ * сохраняются в Rust с debounce 300 мс (`collection_save`), а громкости
+ * дополнительно сразу применяются к mpv командами `player_set_*_volume`.
+ */
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import type { UnlistenFn } from '@tauri-apps/api/event'
+import { api, assetUrl } from '../api'
+import {
+  appState,
+  emptyPlayer,
+  emptyStage,
+  ensureCollectionState,
+  loadWaveform,
+  waveformCache,
+  waveformKey
+} from '../state'
+import type { Collection, LoadResult, Track } from '../types'
+import TrackCard from '../components/TrackCard.vue'
+import ImportDialog from '../components/ImportDialog.vue'
+import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import VolumeSlider from '../components/VolumeSlider.vue'
+import VuMeter from '../components/VuMeter.vue'
+import PdfPageThumb from '../components/PdfPageThumb.vue'
+import VideoPreview from '../components/VideoPreview.vue'
+
+import audioIcon from '../assets/audio.svg'
+import videoIcon from '../assets/video.svg'
+import imageIcon from '../assets/image.svg'
+import presentationIcon from '../assets/presentation.svg'
+import otherIcon from '../assets/other.svg'
+import addIcon from '../assets/add.svg'
+
+const props = defineProps<{
+  collectionId: string
+  windowLabel: string
+}>()
+
+const emit = defineEmits<{
+  (e: 'title-change', title: string): void
+}>()
+
+ensureCollectionState(props.collectionId)
+const stage = computed(() => appState.stages[props.collectionId] ?? emptyStage(props.collectionId))
+const player = computed(() => appState.players[props.collectionId] ?? emptyPlayer(props.collectionId))
+
+/** Глубина debounce для сохранения коллекции (мс). */
+const SAVE_DEBOUNCE_MS = 300
+
+const collection = ref<Collection | null>(null)
+const dir = ref('')
+const missing = ref<Set<string>>(new Set())
+const loading = ref(true)
+const error = ref('')
+const notifyMsg = ref('')
+let notifyTimer: number | null = null
+
+const selected = ref<Set<string>>(new Set())
+const collapsed = ref<Set<string>>(new Set())
+let lastClickedId: string | null = null
+
+/* ----------------------------- Сохранение ------------------------------ */
+let saveTimer: number | null = null
+let savingPromise: Promise<void> | null = null
+let dirty = false
+
+function flash(message: string) {
+  notifyMsg.value = message
+  if (notifyTimer != null) window.clearTimeout(notifyTimer)
+  notifyTimer = window.setTimeout(() => (notifyMsg.value = ''), 3600)
+}
+
+/** Отложенное сохранение (debounce), используется для ползунков громкости. */
+function scheduleSave() {
+  dirty = true
+  if (saveTimer != null) window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null
+    void flushSave()
+  }, SAVE_DEBOUNCE_MS)
+}
+
+/** Немедленное сохранение коллекции в backend (атомарная запись JSON). */
+async function flushSave() {
+  if (!collection.value) return
+  if (savingPromise) {
+    await savingPromise
+  }
+  const snapshot: Collection = JSON.parse(JSON.stringify(collection.value))
+  dirty = false
+  savingPromise = api
+    .collectionSave(snapshot, props.windowLabel)
+    .catch(e => {
+      error.value = `Ошибка сохранения: ${e}`
+      flash(`Не удалось сохранить коллекцию: ${e}`)
+    })
+    .finally(() => {
+      savingPromise = null
+    })
+  await savingPromise
+}
+
+/* ------------------------------ Загрузка ------------------------------- */
+function applyLoad(res: LoadResult) {
+  collection.value = res.collection
+  dir.value = res.dir
+  missing.value = new Set(res.missing || [])
+  emit('title-change', res.collection.title)
+}
+
+async function reload() {
+  const res = await api.collectionLoad(props.collectionId)
+  applyLoad(res)
+}
+
+async function initialLoad() {
+  loading.value = true
+  error.value = ''
+  try {
+    await reload()
+  } catch (e) {
+    error.value = `Не удалось загрузить коллекцию: ${e}`
+  } finally {
+    loading.value = false
+  }
+}
+
+/** События из других окон: перезагружаем коллекцию, если меняли её. */
+function onExternalCollectionChanged(e: Event) {
+  const detail = (e as CustomEvent).detail as { collectionId: string; sourceWindow?: string | null }
+  if (!detail || detail.collectionId !== props.collectionId) return
+  if (detail.sourceWindow === props.windowLabel) return
+  void reload().catch(err => console.warn('[collection] reload failed', err))
+}
+
+/* ------------------------------ Модалки -------------------------------- */
+const importDialog = ref<{ paths: string[]; insertAfterIndex: number | null } | null>(null)
+const importBusy = ref(false)
+const importProgress = ref<{ done: number; total: number } | null>(null)
+const deleteConfirm = ref<{ ids: string[] } | null>(null)
+const renameTarget = ref<{ id: string; value: string } | null>(null)
+/** Контекстное меню: координаты и id трека (null — клик по пустому месту). */
+const contextMenu = ref<{ x: number; y: number; itemId: string | null } | null>(null)
+
+const items = computed<Track[]>(() => collection.value?.items ?? [])
+
+/* --------------------------- Мультивыделение --------------------------- */
+function setSelected(ids: Iterable<string>) {
+  selected.value = new Set(ids)
+}
+function toggleSelect(id: string) {
+  const next = new Set(selected.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selected.value = next
+  lastClickedId = id
+}
+function onTrackSelect(item: Track, e: MouseEvent) {
+  const idx = items.value.findIndex(t => t.id === item.id)
+  if (idx < 0) return
+  if (e.shiftKey && lastClickedId) {
+    const prevIdx = items.value.findIndex(t => t.id === lastClickedId)
+    if (prevIdx >= 0) {
+      const [from, to] = prevIdx < idx ? [prevIdx, idx] : [idx, prevIdx]
+      const next = e.ctrlKey || e.metaKey ? new Set(selected.value) : new Set<string>()
+      for (let i = from; i <= to; i++) next.add(items.value[i].id)
+      selected.value = next
+      return
+    }
+  }
+  if (e.ctrlKey || e.metaKey) {
+    toggleSelect(item.id)
+    return
+  }
+  setSelected([item.id])
+  lastClickedId = item.id
+}
+function clearSelection() {
+  selected.value = new Set()
+  lastClickedId = null
+}
+
+/* --------------------------- Раскрытие карточек ------------------------ */
+function toggleExpand(id: string) {
+  const next = new Set(collapsed.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  collapsed.value = next
+}
+
+/* ---------------------------- Переименование --------------------------- */
+function onRenameTrack(item: Track, title: string) {
+  if (!collection.value) return
+  item.title = title
+  void flushSave()
+}
+function applyRenameModal() {
+  const target = renameTarget.value
+  renameTarget.value = null
+  if (!target || !collection.value) return
+  const item = collection.value.items.find(i => i.id === target.id)
+  if (!item) return
+  const title = target.value.trim()
+  if (!title || title === item.title) return
+  item.title = title
+  void flushSave()
+}
+
+/* ------------------------------- Удаление ------------------------------ */
+function requestDelete(ids: string[]) {
+  if (!ids.length) return
+  deleteConfirm.value = { ids: [...new Set(ids)] }
+}
+async function confirmDelete() {
+  const req = deleteConfirm.value
+  deleteConfirm.value = null
+  if (!req || !collection.value) return
+  const ids = new Set(req.ids)
+  // Если удаляемый трек показан на проекторе — сначала закрываем сцену.
+  if (
+    stage.value.active &&
+    stage.value.collectionId === props.collectionId &&
+    stage.value.itemId &&
+    ids.has(stage.value.itemId)
+  ) {
+    try {
+      await api.stageClose(props.collectionId)
+    } catch {
+      /* сцена могла уже закрыться */
+    }
+  }
+  collection.value.items = collection.value.items.filter(i => !ids.has(i.id))
+  const nextSelected = new Set(selected.value)
+  for (const id of ids) {
+    nextSelected.delete(id)
+    collapsed.value.delete(id)
+  }
+  selected.value = new Set(nextSelected)
+  await flushSave()
+  flash(`Удалено треков: ${ids.size}`)
+}
+
+/* ------------------------------ Добавление ----------------------------- */
+const uuid = () =>
+  typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`
+
+async function pickFiles(insertAfterIndex: number | null) {
+  if (!collection.value) return
+  try {
+    const picked = await openDialog({
+      title: 'Добавить файлы в коллекцию',
+      multiple: true
+    })
+    if (!picked) return
+    const paths = Array.isArray(picked) ? picked : [picked]
+    if (!paths.length) return
+    importDialog.value = { paths, insertAfterIndex }
+  } catch (e) {
+    flash(`Не удалось открыть диалог выбора файлов: ${e}`)
+  }
+}
+
+/**
+ * Импорт файлов через backend. Если импорт запущен из контекстного меню
+ * («Добавить файл ниже»), новые элементы переносятся в позицию после
+ * указанного трека и коллекция сохраняется ещё раз.
+ */
+async function runImport(paths: string[], mode: 'copy' | 'reference', insertAfterIndex: number | null) {
+  if (!collection.value) return
+  importBusy.value = true
+  importProgress.value = { done: 0, total: paths.length }
+  const beforeIds = new Set(collection.value.items.map(i => i.id))
+  try {
+    await api.importFiles(props.collectionId, paths, mode, props.windowLabel)
+    await reload()
+    if (collection.value && insertAfterIndex != null) {
+      const col = collection.value
+      const added = col.items.filter(i => !beforeIds.has(i.id))
+      if (added.length) {
+        col.items = col.items.filter(i => beforeIds.has(i.id))
+        const at = Math.min(insertAfterIndex + 1, col.items.length)
+        col.items.splice(at, 0, ...added)
+        await flushSave()
+      }
+    }
+    void refreshSummaries()
+    flash(`Импортировано файлов: ${paths.length}`)
+  } catch (e) {
+    error.value = `Ошибка импорта: ${e}`
+    flash(`Ошибка импорта: ${e}`)
+    // часть файлов могла успеть импортироваться — синхронизируемся с диском
+    try {
+      await reload()
+    } catch {
+      /* ignore */
+    }
+  } finally {
+    importBusy.value = false
+    importProgress.value = null
+  }
+}
+
+async function onImportConfirm(mode: 'copy' | 'reference') {
+  const dialog = importDialog.value
+  importDialog.value = null
+  if (!dialog) return
+  await runImport(dialog.paths, mode, dialog.insertAfterIndex)
+}
+
+async function refreshSummaries() {
+  // backend уже эмитит collections:changed после импорта; здесь подстраховка
+  // для случая, когда launcher и workspace находятся в одном окне.
+  window.dispatchEvent(new CustomEvent('media54:collections-changed'))
+}
+
+async function addLabelBelow(index: number | null) {
+  if (!collection.value) return
+  const item: Track = {
+    id: uuid(),
+    type: 'label',
+    title: 'Метка',
+    volume: 1
+  }
+  const at = index == null ? collection.value.items.length : Math.min(index + 1, collection.value.items.length)
+  collection.value.items.splice(at, 0, item)
+  await flushSave()
+  // Сразу открываем редактирование названия созданной метки.
+  renameTarget.value = { id: item.id, value: item.title }
+}
+
+/* ------------------------- Контекстное меню ---------------------------- */
+function openContextMenu(e: MouseEvent, item: Track | null) {
+  if (item) {
+    if (!selected.value.has(item.id)) {
+      setSelected([item.id])
+      lastClickedId = item.id
+    }
+  } else {
+    clearSelection()
+  }
+  contextMenu.value = { x: e.clientX, y: e.clientY, itemId: item?.id ?? null }
+}
+
+function onListContextMenu(e: MouseEvent) {
+  const target = e.target as HTMLElement
+  if (target.closest('.track-wrap')) return
+  openContextMenu(e, null)
+}
+
+const contextItems = computed<ContextMenuItem[]>(() => {
+  const ctx = contextMenu.value
+  if (!ctx) return []
+  const idx = ctx.itemId ? items.value.findIndex(i => i.id === ctx.itemId) : items.value.length - 1
+  const item = ctx.itemId ? items.value.find(i => i.id === ctx.itemId) : null
+  const targets = item && selected.value.has(item.id) && selected.value.size > 1
+    ? [...selected.value]
+    : item
+      ? [item.id]
+      : []
+  return [
+    { label: 'Добавить файл ниже', action: () => void pickFiles(idx) },
+    { label: 'Добавить метку ниже', action: () => void addLabelBelow(idx) },
+    { separator: true, label: '' },
+    {
+      label: 'Переименовать',
+      disabled: !item,
+      action: () => {
+        if (item) renameTarget.value = { id: item.id, value: item.title }
+      }
+    },
+    {
+      label: targets.length > 1 ? `Удалить выбранные (${targets.length})` : 'Удалить',
+      danger: true,
+      disabled: !targets.length,
+      action: () => requestDelete(targets)
+    }
+  ]
+})
+
+/* --------------------------- Drag-and-drop ----------------------------- */
+const draggingIds = ref<string[]>([])
+const dropTarget = ref<{ index: number; pos: 'before' | 'after' } | null>(null)
+
+function onDragStart(e: DragEvent, item: Track, idx: number) {
+  // Если перетаскиваемый трек входит в множественное выделение — двигаем
+  // всю группу, иначе только его.
+  const ids =
+    selected.value.has(item.id) && selected.value.size > 1
+      ? items.value.filter(i => selected.value.has(i.id)).map(i => i.id)
+      : [item.id]
+  draggingIds.value = ids
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', item.id)
+    try {
+      e.dataTransfer.setDragImage((e.target as HTMLElement).parentElement || (e.target as HTMLElement), 12, 12)
+    } catch {
+      /* setDragImage может быть недоступен */
+    }
+  }
+  void idx
+}
+
+function onDragOverCard(e: DragEvent, index: number) {
+  if (!draggingIds.value.length) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  const el = e.currentTarget as HTMLElement
+  const rect = el.getBoundingClientRect()
+  const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  if (!dropTarget.value || dropTarget.value.index !== index || dropTarget.value.pos !== pos) {
+    dropTarget.value = { index, pos }
+  }
+}
+
+function onDropCard(e: DragEvent) {
+  e.preventDefault()
+  const dragged = new Set(draggingIds.value)
+  const target = dropTarget.value
+  draggingIds.value = []
+  dropTarget.value = null
+  if (!collection.value || !dragged.size || !target) return
+
+  const list = collection.value.items
+  const anchor = list[target.index]
+  const anchorId = anchor?.id
+  const anchorSide = target.pos
+
+  const moving = list.filter(i => dragged.has(i.id))
+  const remaining = list.filter(i => !dragged.has(i.id))
+  let insertAt = remaining.length
+  if (anchorId && !dragged.has(anchorId)) {
+    const ai = remaining.findIndex(i => i.id === anchorId)
+    if (ai >= 0) insertAt = ai + (anchorSide === 'after' ? 1 : 0)
+  } else if (anchorId) {
+    // Якорь сам перетаскивается — ставим группу на его прежнее место.
+    const origIdx = list.findIndex(i => i.id === anchorId)
+    let beforeCount = 0
+    for (let i = 0; i < origIdx; i++) if (!dragged.has(list[i].id)) beforeCount++
+    insertAt = beforeCount + (anchorSide === 'after' ? 1 : 0)
+  }
+  insertAt = Math.max(0, Math.min(remaining.length, insertAt))
+  remaining.splice(insertAt, 0, ...moving)
+  collection.value.items = remaining
+  void flushSave()
+}
+
+function onDragEnd() {
+  draggingIds.value = []
+  dropTarget.value = null
+}
+
+/* ---------------------- Drag-and-drop файлов из ОС --------------------- */
+let unlistenDragDrop: UnlistenFn | null = null
+
+async function setupOsDrop() {
+  try {
+    unlistenDragDrop = await getCurrentWebview().onDragDropEvent(event => {
+      const payload = event.payload
+      if (payload.type === 'enter' || payload.type === 'over') {
+        document.body.classList.add('drop-active')
+      } else if (payload.type === 'leave') {
+        document.body.classList.remove('drop-active')
+      } else if (payload.type === 'drop') {
+        document.body.classList.remove('drop-active')
+        const paths = (payload.paths || []).filter(Boolean)
+        if (paths.length) importDialog.value = { paths, insertAfterIndex: null }
+      }
+    })
+  } catch (e) {
+    console.warn('[dnd] onDragDropEvent unavailable:', e)
+  }
+}
+
+/* ------------------------- Громкость и playback ------------------------ */
+function onTrackVolume(item: Track, value: number) {
+  item.volume = value
+  scheduleSave()
+  api.setTrackVolume(props.collectionId, item.id, value).catch(e => {
+    console.warn('[volume] track failed', e)
+  })
+}
+
+function onMasterVolume(value: number) {
+  if (!collection.value) return
+  collection.value.masterVolume = value
+  scheduleSave()
+  api.setMasterVolume(props.collectionId, value).catch(e => {
+    console.warn('[volume] master failed', e)
+  })
+}
+
+async function onFade(direction: 'in' | 'out') {
+  try {
+    if (direction === 'out') {
+      // Обычный Fade out: плавное затухание и пауза, без заглушения.
+      if (activeHere.value) {
+        await api.playerFade(props.collectionId, 'out', true, false)
+      } else if (activeTrack.value && (activeTrack.value.type === 'audio' || activeTrack.value.type === 'video')) {
+        await api.stageShowItem(props.collectionId, activeTrack.value.id, { autoplay: true, reveal: true })
+        await api.playerFade(props.collectionId, 'out', true, false)
+      } else {
+        flash('Fade недоступен: сцена пуста')
+      }
+    } else {
+      if (!activeHere.value) return
+      if (stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
+      await api.playerFade(props.collectionId, 'in', false, false)
+    }
+  } catch (e) {
+    flash(`Fade недоступен: ${e}`)
+  }
+}
+
+async function onFadeOutPauseBlock() {
+  try {
+    // Новая кнопка: Fade out + пауза + заглушение сцены одним действием.
+    if (activeHere.value) {
+      await api.playerFadePauseBlock(props.collectionId)
+    } else if (activeTrack.value && (activeTrack.value.type === 'audio' || activeTrack.value.type === 'video')) {
+      await api.stageShowItem(props.collectionId, activeTrack.value.id, { autoplay: true, reveal: true })
+      await api.playerFadePauseBlock(props.collectionId)
+    } else {
+      flash('Fade out + пауза + заглушить недоступен: сцена пуста')
+    }
+  } catch (e) {
+    flash(`Fade недоступен: ${e}`)
+  }
+}
+
+async function closeStage() {
+  try {
+    await api.stageClose(props.collectionId)
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
+async function setPage(page: number) {
+  try {
+    await api.stageSetPage(props.collectionId, page)
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
+async function openProjector(index: number) {
+  try {
+    await api.openProjectorWindow(props.collectionId, index)
+  } catch (e) {
+    flash(`Не удалось открыть окно проектора: ${e}`)
+  }
+}
+
+const previewVisible = ref(false)
+async function togglePreview() {
+  try {
+    previewVisible.value = await api.previewToggle()
+  } catch (e) {
+    flash(`Окно Preview недоступно: ${e}`)
+  }
+}
+
+/* ------------------------------ Правая панель -------------------------- */
+const activeHere = computed(
+  () => stage.value.active && stage.value.collectionId === props.collectionId
+)
+const activePlayerHere = computed(
+  () =>
+    player.value.active &&
+    player.value.collectionId === props.collectionId &&
+    player.value.itemId === stage.value.itemId
+)
+const activeVideoHere = computed(
+  () => activeHere.value && stage.value.kind === 'video' && !!stage.value.itemId
+)
+const activeTrack = computed<Track | null>(() => {
+  if (!collection.value || !stage.value.itemId) return null
+  return collection.value.items.find(i => i.id === stage.value.itemId) ?? null
+})
+const activePeaks = computed<number[]>(() => {
+  if (!activeTrack.value) return []
+  return waveformCache[waveformKey(props.collectionId, activeTrack.value.id)] || []
+})
+
+// Подгружаем waveform для активного трека, чтобы работал VU-метр.
+watch(
+  () => [stage.value.active, stage.value.collectionId, stage.value.itemId, props.collectionId],
+  () => {
+    if (activeHere.value && activeTrack.value && (activeTrack.value.type === 'audio' || activeTrack.value.type === 'video')) {
+      void loadWaveform(props.collectionId, activeTrack.value.id)
+    }
+  },
+  { immediate: true }
+)
+
+const stageIcon = computed(() => {
+  switch (stage.value.kind) {
+    case 'audio':
+      return audioIcon
+    case 'video':
+      return videoIcon
+    case 'image':
+      return imageIcon
+    case 'presentation':
+      return presentationIcon
+    default:
+      return otherIcon
+  }
+})
+
+const isPresentationActive = computed(
+  () => activeHere.value && stage.value.kind === 'presentation'
+)
+const pagesCount = computed(() => Math.max(1, stage.value.pages || 1))
+const stagePage = computed(() => Math.max(1, stage.value.page || 1))
+
+async function togglePause() {
+  if (!activePlayerHere.value) return
+  try {
+    if (player.value.playing && !stage.value.blocked) {
+      await api.stagePause(props.collectionId)
+    } else {
+      // «Пауза/Продолжить» поверх заглушённой сцены — это «Показать» и
+      // продолжить: отдельная команда атомарно снимает заглушение и resume.
+      await api.stageResumeReveal(props.collectionId)
+    }
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
+async function toggleBlocked() {
+  if (!activeHere.value) return
+  try {
+    await api.stageSetBlocked(props.collectionId, !stage.value.blocked)
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
+async function pauseAndBlock() {
+  if (!activeHere.value) return
+  try {
+    await api.stagePauseAndBlock(props.collectionId)
+  } catch (e) {
+    flash(String(e))
+  }
+}
+
+async function syncPlaybackState() {
+  try {
+    const [st, pl] = await Promise.all([
+      api.stageGet(props.collectionId),
+      api.playerGetState(props.collectionId)
+    ])
+    if (st) appState.stages[props.collectionId] = st
+    if (pl) appState.players[props.collectionId] = pl
+  } catch (e) {
+    console.warn('[stage] initial state failed', e)
+  }
+}
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0
+  const m = Math.floor(sec / 60)
+  const s = Math.floor(sec % 60)
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+/* ------------------------------- Клавиатура ---------------------------- */
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  const tag = el.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (isTypingTarget(e.target)) return
+  if (e.key === 'Escape') {
+    if (contextMenu.value) contextMenu.value = null
+    else if (selected.value.size) clearSelection()
+    return
+  }
+  if (e.key === 'PageDown' && isPresentationActive.value) {
+    e.preventDefault()
+    if (stagePage.value < pagesCount.value) void setPage(Math.min(pagesCount.value, stagePage.value + 1))
+    return
+  }
+  if (e.key === 'PageUp' && isPresentationActive.value) {
+    e.preventDefault()
+    if (stagePage.value > 1) void setPage(Math.max(1, stagePage.value - 1))
+    return
+  }
+  if (e.key === 'Home' && isPresentationActive.value) {
+    e.preventDefault()
+    void setPage(1)
+    return
+  }
+  if (e.key === 'End' && isPresentationActive.value) {
+    e.preventDefault()
+    void setPage(pagesCount.value)
+    return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault()
+    setSelected(items.value.map(i => i.id))
+  }
+}
+
+/* ---------------------------- Жизненный цикл --------------------------- */
+function onBeforeUnload() {
+  if (saveTimer != null) {
+    window.clearTimeout(saveTimer)
+    saveTimer = null
+    void flushSave()
+  }
+}
+
+function onImportProgressEvent(e: Event) {
+  const detail = (e as CustomEvent).detail as { collectionId: string; done: number; total: number }
+  if (detail?.collectionId === props.collectionId) {
+    importProgress.value = { done: detail.done, total: detail.total }
+  }
+}
+
+onMounted(async () => {
+  window.addEventListener('media54:collection-changed', onExternalCollectionChanged)
+  window.addEventListener('media54:import-progress', onImportProgressEvent)
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('beforeunload', onBeforeUnload)
+  void setupOsDrop()
+  void syncPlaybackState()
+  await initialLoad()
+  void refreshSummaries()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('media54:collection-changed', onExternalCollectionChanged)
+  window.removeEventListener('media54:import-progress', onImportProgressEvent)
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('beforeunload', onBeforeUnload)
+  document.body.classList.remove('drop-active')
+  unlistenDragDrop?.()
+  if (notifyTimer != null) window.clearTimeout(notifyTimer)
+  if (saveTimer != null) {
+    window.clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  if (dirty) void flushSave()
+})
+</script>
+
+<template>
+  <div class="collection-panel">
+    <div v-if="loading" class="panel-state muted">Загрузка коллекции…</div>
+    <div v-else-if="error && !collection" class="panel-state error-text">
+      <p>{{ error }}</p>
+      <button class="btn" @click="initialLoad">Повторить</button>
+    </div>
+
+    <template v-else-if="collection">
+      <!-- Верхняя панель коллекции -->
+      <header class="collection-toolbar">
+        <div class="collection-heading">
+          <h2 :title="collection.title">{{ collection.title }}</h2>
+          <span class="muted item-count">Треков: {{ collection.items.length }}</span>
+        </div>
+        <div class="toolbar-actions">
+          <span v-if="importBusy" class="import-status">
+            Импорт… {{ importProgress ? `${importProgress.done}/${importProgress.total}` : '' }}
+          </span>
+          <button
+            v-if="selected.size"
+            class="btn small danger"
+            @click="requestDelete([...selected])"
+          >
+            Удалить выбранные ({{ selected.size }})
+          </button>
+          <button v-if="selected.size" class="btn small ghost" @click="clearSelection">
+            Снять выделение
+          </button>
+          <button class="btn small" :disabled="importBusy" @click="pickFiles(null)">
+            <img class="btn-icon" :src="addIcon" alt="" /> Добавить файлы
+          </button>
+        </div>
+      </header>
+
+      <div class="panel-columns">
+        <!-- Список треков -->
+        <main class="tracks-area" @contextmenu.prevent="onListContextMenu">
+          <div v-if="!items.length" class="tracks-empty">
+            <p class="empty-title">Коллекция пуста</p>
+            <p class="muted">
+              Нажмите «Добавить файлы» или перетащите аудио, видео, изображения и PDF прямо в окно.
+            </p>
+            <button class="btn primary" @click="pickFiles(null)">+ Добавить файлы</button>
+          </div>
+
+          <TransitionGroup v-else name="track-list" tag="div" class="track-list">
+            <div
+              v-for="(item, index) in items"
+              :key="item.id"
+              class="track-wrap"
+              :class="{
+                'drop-before': dropTarget && dropTarget.index === index && dropTarget.pos === 'before',
+                'drop-after': dropTarget && dropTarget.index === index && dropTarget.pos === 'after',
+                dragging: draggingIds.includes(item.id)
+              }"
+              @dragover="onDragOverCard($event, index)"
+              @drop="onDropCard"
+            >
+              <TrackCard
+                :item="item"
+                :collection-id="collectionId"
+                :dir="dir"
+                :selected="selected.has(item.id)"
+                :expanded="!collapsed.has(item.id)"
+                :missing="missing.has(item.id)"
+                @toggle-expand="toggleExpand(item.id)"
+                @select="e => onTrackSelect(item, e)"
+                @toggle-select="toggleSelect(item.id)"
+                @dragstart="e => onDragStart(e, item, index)"
+                @dragend="onDragEnd"
+                @rename="title => onRenameTrack(item, title)"
+                @volume="value => onTrackVolume(item, value)"
+                @delete="requestDelete([item.id])"
+                @contextmenu="e => openContextMenu(e, item)"
+              />
+            </div>
+          </TransitionGroup>
+        </main>
+
+        <!-- Правая панель: сцена, дисплеи, мастер-громкость -->
+        <aside class="side-panel">
+          <section class="side-section">
+            <h3>Сцена</h3>
+            <div class="stage-preview" :class="{ active: activeHere, blocked: activeHere && stage.blocked }">
+              <template v-if="activeHere">
+                <PdfPageThumb
+                  v-if="stage.kind === 'presentation' && !stage.blocked && stage.collectionId && stage.itemId"
+                  :collection-id="stage.collectionId"
+                  :item-id="stage.itemId"
+                  :page="stagePage"
+                  :width="480"
+                />
+                <VideoPreview
+                  v-else-if="activeVideoHere && stage.itemId"
+                  :collection-id="collectionId"
+                  :item-id="stage.itemId"
+                  :poster="stage.thumbPath"
+                  sync-player
+                  mirror-blocked
+                  autoload
+                />
+                <div v-else-if="stage.blocked" class="stage-blocked">
+                  <span>Заглушено</span>
+                </div>
+                <img
+                  v-else-if="stage.thumbPath"
+                  :src="assetUrl(stage.thumbPath)"
+                  alt=""
+                />
+                <img v-else :src="stageIcon" class="stage-fallback-icon" alt="" />
+              </template>
+              <div v-else class="stage-empty">
+                <span class="muted">Сцена пуста</span>
+              </div>
+            </div>
+            <template v-if="activeHere">
+              <p class="stage-title" :title="stage.title">{{ stage.title }}</p>
+              <p class="muted stage-meta">
+                {{ stage.kind }}
+                <template v-if="activePlayerHere">
+                  · {{ stage.blocked ? 'заглушено' : player.playing ? 'играет' : 'пауза' }}
+                  · {{ formatTime(player.position) }} / {{ formatTime(player.duration) }}
+                </template>
+                <template v-else-if="stage.blocked"> · заглушено</template>
+              </p>
+              <div v-if="isPresentationActive" class="presentation-nav">
+                <button
+                  class="btn small"
+                  :disabled="stagePage <= 1"
+                  @click="setPage(stagePage - 1)"
+                >
+                  ◀
+                </button>
+                <span class="page-indicator">{{ stagePage }} / {{ pagesCount }}</span>
+                <button
+                  class="btn small"
+                  :disabled="stagePage >= pagesCount"
+                  @click="setPage(stagePage + 1)"
+                >
+                  ▶
+                </button>
+              </div>
+            </template>
+            <div class="stage-controls">
+              <button
+                class="btn small"
+                :disabled="!activePlayerHere"
+                :class="{ primary: activePlayerHere && (!player.playing || stage.blocked) }"
+                :title="activePlayerHere && player.playing && !stage.blocked ? 'Пауза' : 'Продолжить'"
+                @click="togglePause"
+              >
+                {{ activePlayerHere && (!player.playing || stage.blocked) ? 'Продолжить' : 'Пауза' }}
+              </button>
+              <button
+                class="btn small danger"
+                :class="{ primary: activeHere && stage.blocked }"
+                :disabled="!activeHere"
+                :title="stage.blocked ? 'Вернуть сцену на проекторы' : 'Затемнить/закрыть сцену на проекторах'"
+                @click="toggleBlocked"
+              >
+                {{ stage.blocked ? 'Показать' : 'Заглушить' }}
+              </button>
+              <button
+                class="btn small"
+                :disabled="!activeHere"
+                title="Поставить на паузу и заглушить сцену"
+                @click="pauseAndBlock"
+              >
+                Пауза + заглушить
+              </button>
+            </div>
+          </section>
+
+          <section class="side-section">
+            <h3>Открыть экран проектора</h3>
+            <div class="display-list">
+              <button
+                v-for="m in appState.monitors"
+                :key="m.index"
+                class="display-btn"
+                :title="`${m.width}×${m.height} @ ${m.x},${m.y}`"
+                @click="openProjector(m.index)"
+              >
+                <span class="display-name">{{ m.label }}</span>
+                <span class="display-res">{{ m.width }}×{{ m.height }}</span>
+              </button>
+              <p v-if="!appState.monitors.length" class="muted small-note">
+                Дисплеи не обнаружены.
+              </p>
+            </div>
+          </section>
+
+          <section class="side-section">
+            <h3>Мастер-громкость коллекции</h3>
+            <div class="master-volume-row">
+              <VolumeSlider
+                :model-value="collection.masterVolume ?? 1"
+                label="Мастер"
+                @update:model-value="onMasterVolume"
+              />
+            </div>
+            <div class="vu-row">
+              <VuMeter
+                :peaks="activePeaks"
+                :position="activePlayerHere ? player.position : 0"
+                :duration="activePlayerHere ? player.duration : 0"
+                :playing="activePlayerHere && player.playing"
+                :active="activeHere && activePlayerHere"
+                :volume="player.effectiveVolume"
+              />
+              <span class="limiter-badge" title="Soft-limiter alimiter активен всегда">
+                limiter {{ collection.limiter === false ? 'off' : 'on' }}
+              </span>
+            </div>
+            <div class="fade-row">
+              <button
+                class="btn small ghost"
+                :title="
+                  stage.blocked
+                    ? 'Показать и плавно появиться'
+                    : 'Плавно появиться'
+                "
+                @click="onFade('in')"
+              >
+                Fade in
+              </button>
+              <button
+                class="btn small ghost"
+                title="Плавно погасить и поставить на паузу"
+                @click="onFade('out')"
+              >
+                Fade out
+              </button>
+              <button
+                class="btn small ghost"
+                title="Плавно погасить, поставить на паузу и заглушить сцену"
+                @click="onFadeOutPauseBlock"
+              >
+                Fade out (пауза + заглушить)
+              </button>
+            </div>
+            <p class="muted small-note">
+              Итоговая громкость: {{ Math.round((player.effectiveVolume || 0) * 100) }}%
+              (трек × мастер, ограничение 200%)
+            </p>
+          </section>
+
+          <section class="side-section">
+            <h3>Окно Preview</h3>
+            <button class="btn small" @click="togglePreview">
+              {{ previewVisible ? 'Скрыть окно Preview' : 'Показать окно Preview' }}
+            </button>
+            <p class="muted small-note">
+              Маленькое окно поверх всех окон с текущим превью сцены.
+            </p>
+          </section>
+        </aside>
+      </div>
+    </template>
+
+    <!-- Диалог импорта -->
+    <ImportDialog
+      v-if="importDialog"
+      :paths="importDialog.paths"
+      :loading="importBusy"
+      @confirm="onImportConfirm"
+      @cancel="importDialog = null"
+    />
+
+    <!-- Контекстное меню -->
+    <ContextMenu
+      v-if="contextMenu"
+      :x="contextMenu.x"
+      :y="contextMenu.y"
+      :items="contextItems"
+      @close="contextMenu = null"
+    />
+
+    <!-- Подтверждение удаления -->
+    <ConfirmDialog
+      :open="!!deleteConfirm"
+      title="Удалить треки?"
+      :message="`Будет удалено треков: ${deleteConfirm?.ids.length ?? 0}. Скопированные в коллекцию файлы удаляются вместе с коллекцией, ссылки (reference) остаются на диске.`"
+      confirm-label="Удалить"
+      danger
+      @confirm="confirmDelete"
+      @cancel="deleteConfirm = null"
+    />
+
+    <!-- Переименование трека/метки из контекстного меню -->
+    <Teleport to="body">
+      <div v-if="renameTarget" class="modal-backdrop" @click.self="renameTarget = null">
+        <div class="modal rename-modal">
+          <header class="modal-head">
+            <h2>Переименовать</h2>
+            <button class="icon-btn" @click="renameTarget = null">✕</button>
+          </header>
+          <div class="modal-body">
+            <input
+              v-model="renameTarget.value"
+              class="rename-input"
+              type="text"
+              autofocus
+              @keydown.enter="applyRenameModal"
+              @keydown.esc="renameTarget = null"
+            />
+          </div>
+          <footer class="modal-foot">
+            <button class="btn ghost" @click="renameTarget = null">Отмена</button>
+            <button class="btn primary" @click="applyRenameModal">Сохранить</button>
+          </footer>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- Тост-уведомление -->
+    <Transition name="toast">
+      <div v-if="notifyMsg" class="toast">{{ notifyMsg }}</div>
+    </Transition>
+  </div>
+</template>
+
+<style scoped>
+.collection-panel {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.panel-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+}
+.error-text {
+  color: #ffadad;
+}
+.collection-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.015);
+}
+.collection-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.collection-heading h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46vw;
+}
+.item-count {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.import-status {
+  font-size: 12px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.panel-columns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 330px;
+}
+.tracks-area {
+  overflow: auto;
+  padding: 14px 16px 24px;
+  min-height: 0;
+}
+.tracks-empty {
+  height: 100%;
+  min-height: 260px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 14px;
+  padding: 30px;
+}
+.empty-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.tracks-empty p {
+  margin: 0;
+  max-width: 420px;
+}
+.track-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 80px;
+}
+.track-wrap {
+  position: relative;
+}
+.track-wrap.drop-before::before,
+.track-wrap.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+  box-shadow: 0 0 10px rgba(124, 211, 255, 0.8);
+  z-index: 5;
+  pointer-events: none;
+}
+.track-wrap.drop-before::before {
+  top: -6px;
+}
+.track-wrap.drop-after::after {
+  bottom: -6px;
+}
+.track-wrap.dragging {
+  opacity: 0.45;
+}
+.track-list-move {
+  transition: transform 0.16s ease;
+}
+/* Правая панель */
+.side-panel {
+  border-left: 1px solid var(--border);
+  background: var(--panel-soft);
+  overflow: auto;
+  padding: 14px 14px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+}
+.side-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.side-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+.side-section h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.stage-preview {
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #05080e;
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.stage-preview.active {
+  border-color: rgba(124, 211, 255, 0.5);
+}
+.stage-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.stage-preview :deep(.pdf-thumb) {
+  aspect-ratio: auto;
+  width: 100%;
+  height: 100%;
+  background: #05080e;
+  border-radius: 0;
+}
+.stage-preview :deep(.video-preview) {
+  border-radius: 0;
+}
+.stage-blocked {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.stage-preview :deep(.pdf-thumb img) {
+  object-fit: contain;
+}
+.stage-fallback-icon {
+  width: 42px !important;
+  height: 42px !important;
+  opacity: 0.6;
+}
+.stage-empty {
+  font-size: 12px;
+}
+.stage-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.stage-meta {
+  margin: -4px 0 0;
+  font-size: 12px;
+}
+.presentation-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.page-indicator {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.stage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.display-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.display-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+.display-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.display-btn.active {
+  border-color: var(--accent);
+  background: rgba(124, 211, 255, 0.12);
+  color: var(--accent);
+}
+.display-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.display-res {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.master-volume-row {
+  display: flex;
+  align-items: center;
+}
+.vu-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.limiter-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ok);
+  border: 1px solid rgba(124, 227, 167, 0.35);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+.fade-row {
+  display: flex;
+  gap: 6px;
+}
+.small-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 2500;
+  max-width: 420px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #1b2537;
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.toast-enter-active,
+.toast-leave-active {
+  transition: opacity 0.18s, transform 0.18s;
+}
+.toast-enter-from,
+.toast-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+.rename-modal {
+  width: min(440px, 92vw);
+}
+.rename-input {
+  width: 100%;
+  font-size: 15px;
+  padding: 9px 12px;
+}
+@media (max-width: 920px) {
+  .panel-columns {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+}
+</style>

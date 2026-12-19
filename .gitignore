@@ -4,4 +4,7 @@ out
 .DS_Store
 .eslintcache
 *.log*
+src-tauri/target
+src-tauri/gen
 bun.lock
+src-tauri/Cargo.lock

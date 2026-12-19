@@ -1,0 +1,152 @@
+/**
+ * Глобальное реактивное состояние фронтенда: текущая сцена (`stage:state`),
+ * состояние mpv-плеера (`player:state`), список мониторов и кэш waveform.
+ * События backend-а транслируются в CustomEvent-ы на window для компонентов.
+ */
+import { reactive } from 'vue'
+import { api, onEvent } from './api'
+import type { CollectionChanged, MonitorInfo, PlayerState, StageState } from './types'
+
+export const emptyStage = (collectionId: string | null = null): StageState => ({
+  active: false,
+  collectionId,
+  itemId: null,
+  kind: null,
+  title: '',
+  path: null,
+  thumbPath: null,
+  page: 0,
+  pages: 0,
+  pagePath: null,
+  playing: false,
+  duration: 0,
+  blocked: false
+})
+
+export const emptyPlayer = (collectionId: string | null = null): PlayerState => ({
+  active: false,
+  collectionId,
+  itemId: null,
+  position: 0,
+  duration: 0,
+  paused: true,
+  playing: false,
+  effectiveVolume: 1
+})
+
+export const appState = reactive({
+  stages: {} as Record<string, StageState>,
+  players: {} as Record<string, PlayerState>,
+  previewCollectionId: null as string | null,
+  monitors: [] as MonitorInfo[],
+  ready: false
+})
+
+/** Гарантирует наличие реактивных записей stage/player для коллекции. */
+export function ensureCollectionState(collectionId: string): void {
+  if (!appState.stages[collectionId]) {
+    appState.stages[collectionId] = emptyStage(collectionId)
+  }
+  if (!appState.players[collectionId]) {
+    appState.players[collectionId] = emptyPlayer(collectionId)
+  }
+}
+
+export const waveformCache = reactive<Record<string, number[]>>({})
+const waveformLoading: Record<string, Promise<number[]> | undefined> = {}
+
+export function waveformKey(collectionId: string, itemId: string): string {
+  return `${collectionId}:${itemId}`
+}
+
+export async function loadWaveform(collectionId: string, itemId: string): Promise<number[]> {
+  const key = waveformKey(collectionId, itemId)
+  if (waveformCache[key]) return waveformCache[key]
+  if (waveformLoading[key]) return waveformLoading[key]!
+  waveformLoading[key] = api
+    .ensureWaveform(collectionId, itemId)
+    .then(peaks => {
+      waveformCache[key] = peaks || []
+      delete waveformLoading[key]
+      return waveformCache[key]
+    })
+    .catch(err => {
+      console.warn('[waveform] failed:', err)
+      delete waveformLoading[key]
+      waveformCache[key] = []
+      return []
+    })
+  return waveformLoading[key]!
+}
+
+let initialized = false
+
+export async function initAppEvents(): Promise<void> {
+  if (initialized) return
+  initialized = true
+  await Promise.all([
+    onEvent<StageState>('stage:state', payload => {
+      const cid = payload.collectionId
+      if (!cid) return
+      appState.stages[cid] = payload
+      if (payload.active) {
+        appState.previewCollectionId = cid
+      } else if (appState.previewCollectionId === cid) {
+        const another = Object.entries(appState.stages).find(
+          ([id, stage]) => id !== cid && stage.active
+        )
+        if (another) appState.previewCollectionId = another[0]
+      }
+    }),
+    onEvent<PlayerState>('player:state', payload => {
+      if (payload.collectionId) {
+        appState.players[payload.collectionId] = payload
+      }
+    }),
+    onEvent('collections:changed', () => {
+      window.dispatchEvent(new CustomEvent('media54:collections-changed'))
+    }),
+    onEvent<CollectionChanged>('collection:changed', payload => {
+      window.dispatchEvent(new CustomEvent('media54:collection-changed', { detail: payload }))
+    }),
+    onEvent<unknown>('import:progress', payload => {
+      window.dispatchEvent(new CustomEvent('media54:import-progress', { detail: payload }))
+    })
+  ])
+  try {
+    const [stage, player, monitors] = await Promise.all([
+      api.stageGet(),
+      api.playerGetState(),
+      api.listMonitors()
+    ])
+    if (stage?.collectionId) {
+      appState.stages[stage.collectionId] = stage
+      if (stage.active) appState.previewCollectionId = stage.collectionId
+    }
+    if (player?.collectionId) {
+      appState.players[player.collectionId] = player
+    }
+    appState.monitors = monitors || []
+  } catch (e) {
+    console.warn('[state] initial load failed:', e)
+  }
+  appState.ready = true
+  // monitors may change while running; refresh when window focused
+  window.addEventListener('focus', async () => {
+    try {
+      appState.monitors = await api.listMonitors()
+    } catch {
+      /* ignore */
+    }
+  })
+}
+
+export function resetStageLocal(collectionId?: string | null): void {
+  if (collectionId) {
+    appState.stages[collectionId] = emptyStage(collectionId)
+    appState.players[collectionId] = emptyPlayer(collectionId)
+  } else {
+    appState.stages = {}
+    appState.players = {}
+  }
+}

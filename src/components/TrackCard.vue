@@ -1,0 +1,808 @@
+<!--
+  TrackCard — карточка одного трека коллекции: заголовок с drag-handle,
+  чекбоксом выделения, превью, названием и действиями; раскрываемая часть
+  с waveform-seek/громкостью/fade для аудио и видео, превью изображения,
+  навигацией по страницам PDF и сеткой страниц.
+--> 
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import type { Track } from '../types'
+import { api, assetForItem, assetUrl } from '../api'
+import {
+  appState,
+  emptyPlayer,
+  emptyStage,
+  ensureCollectionState,
+  loadWaveform,
+  waveformCache,
+  waveformKey
+} from '../state'
+import WaveformSeek from './WaveformSeek.vue'
+import VolumeSlider from './VolumeSlider.vue'
+import PdfPageThumb from './PdfPageThumb.vue'
+import VideoPreview from './VideoPreview.vue'
+
+import audioIcon from '../assets/audio.svg'
+import videoIcon from '../assets/video.svg'
+import imageIcon from '../assets/image.svg'
+import presentationIcon from '../assets/presentation.svg'
+import otherIcon from '../assets/other.svg'
+import textIcon from '../assets/text.svg'
+import dragIcon from '../assets/drag.svg'
+import playIcon from '../assets/play.svg'
+import pauseIcon from '../assets/pause.svg'
+import showIcon from '../assets/show.svg'
+import stopIcon from '../assets/stop.svg'
+import fadeInIcon from '../assets/fadeIn.svg'
+import fadeOutIcon from '../assets/fadeOutPause.svg'
+import pagesIcon from '../assets/pages.svg'
+import removeIcon from '../assets/remove.svg'
+
+const props = defineProps<{
+  item: Track
+  collectionId: string
+  dir: string
+  selected: boolean
+  expanded: boolean
+  missing: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'toggle-expand'): void
+  (e: 'select', event: MouseEvent): void
+  (e: 'toggle-select'): void
+  (e: 'dragstart', event: DragEvent): void
+  (e: 'dragend'): void
+  (e: 'rename', title: string): void
+  (e: 'volume', value: number): void
+  (e: 'delete'): void
+  (e: 'contextmenu', event: MouseEvent): void
+}>()
+
+ensureCollectionState(props.collectionId)
+const stage = computed(() => appState.stages[props.collectionId] ?? emptyStage(props.collectionId))
+const player = computed(() => appState.players[props.collectionId] ?? emptyPlayer(props.collectionId))
+
+const isLabel = computed(() => props.item.type === 'label')
+const isMedia = computed(() => props.item.type === 'audio' || props.item.type === 'video')
+
+const active = computed(
+  () =>
+    stage.value.active &&
+    stage.value.collectionId === props.collectionId &&
+    stage.value.itemId === props.item.id
+)
+const playerActive = computed(
+  () =>
+    player.value.active &&
+    player.value.collectionId === props.collectionId &&
+    player.value.itemId === props.item.id
+)
+const playing = computed(() => active.value && playerActive.value && player.value.playing)
+const blocked = computed(() => active.value && stage.value.blocked)
+const position = computed(() => (playerActive.value ? player.value.position : 0))
+const duration = computed(() => {
+  if (playerActive.value && player.value.duration > 0) return player.value.duration
+  return props.item.media?.duration ?? 0
+})
+
+const peaks = computed(() => waveformCache[waveformKey(props.collectionId, props.item.id)] || [])
+
+function requestWaveform() {
+  if (isMedia.value && props.expanded) {
+    void loadWaveform(props.collectionId, props.item.id)
+  }
+}
+watch(() => [props.expanded, props.item.id, props.item.waveform], requestWaveform, { immediate: true })
+
+const icon = computed(() => {
+  switch (props.item.type) {
+    case 'audio':
+      return audioIcon
+    case 'video':
+      return videoIcon
+    case 'image':
+      return imageIcon
+    case 'presentation':
+      return presentationIcon
+    case 'label':
+      return textIcon
+    default:
+      return otherIcon
+  }
+})
+
+const thumbUrl = computed(() => {
+  if (props.item.thumb) return assetForItem(props.dir, props.item.thumb)
+  return ''
+})
+const originalUrl = computed(() => {
+  if (!props.item.source) return ''
+  const p = assetForItem(props.dir, props.item.source.path)
+  return p
+})
+
+const editing = ref(false)
+const editTitle = ref('')
+function startEdit() {
+  editTitle.value = props.item.title
+  editing.value = true
+}
+function commitEdit() {
+  const t = editTitle.value.trim()
+  if (t && t !== props.item.title) emit('rename', t)
+  editing.value = false
+}
+
+async function togglePlay() {
+  if (props.item.type === 'label' || props.item.type === 'other') return
+  if (isMedia.value) {
+    if (active.value && playerActive.value) {
+      if (player.value.playing && !stage.value.blocked) {
+        await api.stagePause(props.collectionId)
+      } else if (stage.value.blocked) {
+        await api.stageResumeReveal(props.collectionId)
+      } else {
+        await api.stageResume(props.collectionId)
+      }
+    } else {
+      // Play/запуск трека — это в том числе «Показать»: сцена и проекторы
+      // должны снова стать видимыми, даже если коллекция была заглушена.
+      await api.stageShowItem(props.collectionId, props.item.id, {
+        autoplay: true,
+        reveal: true
+      })
+    }
+  } else {
+    if (active.value) await api.stageClose(props.collectionId)
+    else
+      await api.stageShowItem(props.collectionId, props.item.id, {
+        autoplay: true,
+        page: localPage.value,
+        reveal: true
+      })
+  }
+}
+
+async function toggleBlocked() {
+  if (!active.value) return
+  try {
+    await api.stageSetBlocked(props.collectionId, !stage.value.blocked)
+  } catch (e) {
+    console.warn('[stage] block toggle failed', e)
+  }
+}
+
+async function pauseAndBlock() {
+  if (!active.value) return
+  try {
+    await api.stagePauseAndBlock(props.collectionId)
+  } catch (e) {
+    console.warn('[stage] pause+block failed', e)
+  }
+}
+
+async function showMedia(reveal = true) {
+  if (isMedia.value) {
+    if (active.value && playerActive.value) return
+    await api.stageShowItem(props.collectionId, props.item.id, { autoplay: true, reveal })
+  } else {
+    await api.stageShowItem(props.collectionId, props.item.id, {
+      autoplay: true,
+      page: localPage.value,
+      reveal
+    })
+  }
+}
+
+async function fade(direction: 'in' | 'out') {
+  if (direction === 'out') {
+    // Обычный Fade out: плавное затухание и пауза, без заглушения.
+    if (!active.value) await showMedia(true)
+    await api.playerFade(props.collectionId, 'out', true, false)
+    return
+  }
+  if (!active.value) await showMedia(true)
+  if (stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
+  await api.playerFade(props.collectionId, 'in', false, false)
+}
+
+async function fadeOutPauseBlock() {
+  // Новая кнопка: Fade out + пауза + заглушение сцены одним действием.
+  if (!active.value) await showMedia(true)
+  await api.playerFadePauseBlock(props.collectionId)
+}
+
+async function closeStage() {
+  if (active.value) await api.stageClose(props.collectionId)
+}
+
+async function onSeek(sec: number) {
+  if (active.value && playerActive.value) {
+    await api.stageSeek(props.collectionId, sec)
+  } else {
+    await api.stageShowItem(props.collectionId, props.item.id, {
+      autoplay: true,
+      start: sec,
+      reveal: true
+    })
+  }
+}
+
+function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  const s = Math.floor(sec % 60)
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+const fadeInTitle = computed(() =>
+  !active.value ? 'Показать и плавно появиться' : 'Плавно появиться (снять заглушение)'
+)
+const fadeOutTitle = computed(() =>
+  !active.value ? 'Показать, плавно погасить и поставить на паузу' : 'Плавно погасить и поставить на паузу'
+)
+
+const pagesCount = computed(() => Math.max(1, props.item.pages ?? 1))
+const localPage = ref(1)
+watch(
+  () => stage.value.page,
+  p => {
+    if (active.value && stage.value.kind === 'presentation' && p > 0) localPage.value = p
+  }
+)
+watch(pagesCount, n => {
+  if (localPage.value > n) localPage.value = n
+})
+const displayPage = computed(() => (active.value && stage.value.page ? stage.value.page : localPage.value))
+
+async function setPage(page: number) {
+  const p = Math.max(1, Math.min(pagesCount.value, Math.round(page || 1)))
+  localPage.value = p
+  if (active.value) {
+    await api.stageSetPage(props.collectionId, p)
+  }
+}
+
+const pagesOpen = ref(false)
+function openPages() {
+  pagesOpen.value = true
+}
+function choosePage(p: number) {
+  pagesOpen.value = false
+  void setPage(p)
+}
+
+function onHeaderClick(e: MouseEvent) {
+  const target = e.target as HTMLElement
+  if (target.closest('button, input, .no-select')) return
+  emit('select', e)
+}
+</script>
+
+<template>
+  <article
+    class="track-card"
+    :class="{
+      selected,
+      active,
+      expanded,
+      playing,
+      missing,
+      'is-label': isLabel
+    }"
+    @contextmenu.prevent.stop="emit('contextmenu', $event)"
+  >
+    <header class="track-header" @click="onHeaderClick" @dblclick="!isLabel && emit('toggle-expand')">
+      <div v-if="!isLabel" class="drag-handle no-select" title="Перетащить">
+        <img
+          :src="dragIcon"
+          draggable="true"
+          @dragstart.stop="emit('dragstart', $event)"
+          @dragend.stop="emit('dragend')"
+          @click.stop
+        />
+      </div>
+      <input
+        v-if="!isLabel"
+        type="checkbox"
+        class="track-check no-select"
+        :checked="selected"
+        title="Выбрать"
+        @click.stop="emit('toggle-select')"
+      />
+
+      <div class="track-thumb no-select" @click.stop="!isLabel && emit('toggle-expand')">
+        <img v-if="thumbUrl" :src="thumbUrl" alt="" draggable="false" />
+        <img v-else :src="icon" class="type-icon" alt="" />
+      </div>
+
+      <div class="track-title-wrap">
+        <template v-if="editing">
+          <input
+            class="inline-input"
+            v-model="editTitle"
+            autofocus
+            @click.stop
+            @keydown.enter.prevent="commitEdit"
+            @keydown.esc.prevent="editing = false"
+            @blur="commitEdit"
+          />
+        </template>
+        <template v-else>
+          <span class="track-title" :class="{ 'label-title': isLabel }" :title="item.title">
+            {{ item.title }}
+          </span>
+          <span v-if="missing" class="missing-badge">файл не найден</span>
+          <span v-if="isMedia && duration" class="track-duration">{{ formatTime(duration) }}</span>
+        </template>
+      </div>
+
+      <div class="track-actions no-select">
+        <button
+          v-if="!isLabel"
+          class="icon-btn subtle"
+          title="Переименовать"
+          @click.stop="startEdit"
+        >
+          ✎
+        </button>
+        <button
+          v-if="item.type === 'audio' || item.type === 'video'"
+          class="icon-btn"
+          :class="{ accent: playing || active }"
+          :title="playing ? 'Пауза' : 'Воспроизвести'"
+          @click.stop="togglePlay"
+        >
+          <img :src="playing ? pauseIcon : playIcon" alt="" />
+        </button>
+        <button
+          v-else-if="item.type === 'image' || item.type === 'presentation'"
+          class="icon-btn"
+          :class="{ accent: active }"
+          :title="active ? 'Закрыть с проектора' : 'Показать на проекторе'"
+          @click.stop="togglePlay"
+        >
+          <img :src="active ? stopIcon : showIcon" alt="" />
+        </button>
+        <button
+          v-if="!isLabel"
+          class="icon-btn subtle"
+          :title="expanded ? 'Свернуть' : 'Развернуть'"
+          @click.stop="emit('toggle-expand')"
+        >
+          {{ expanded ? '▴' : '▾' }}
+        </button>
+        <button class="icon-btn subtle danger" title="Удалить" @click.stop="emit('delete')">
+          <img :src="removeIcon" alt="" />
+        </button>
+      </div>
+    </header>
+
+    <div v-if="expanded && !isLabel" class="track-body">
+      <div v-if="missing" class="missing-note">
+        Исходный файл не найден по пути из коллекции. Верните файл на место или импортируйте его заново.
+      </div>
+
+      <template v-if="item.type === 'audio' || item.type === 'video'">
+        <div v-if="item.type === 'video'" class="video-preview-row">
+          <div class="video-preview-box">
+            <VideoPreview
+              :collection-id="collectionId"
+              :item-id="item.id"
+              :poster="item.thumb ? assetForItem(dir, item.thumb) : null"
+            />
+          </div>
+        </div>
+        <div class="media-row">
+          <WaveformSeek
+            :duration="duration"
+            :position="position"
+            :peaks="peaks"
+            @seek="onSeek"
+          />
+        </div>
+        <div class="controls-row">
+          <button
+            class="btn small"
+            :class="{ primary: active && playerActive && !playing }"
+            :title="
+              active && playerActive
+                ? blocked
+                  ? 'Снять заглушение и продолжить'
+                  : playing
+                    ? 'Пауза'
+                    : 'Продолжить'
+                : 'Показать (снять заглушение) и запустить'
+            "
+            @click="togglePlay"
+          >
+            {{ active && playerActive && !blocked && !playing ? 'Продолжить' : 'Играть' }}
+          </button>
+          <button
+            class="btn small danger"
+            :class="{ primary: blocked }"
+            :disabled="!active"
+            :title="blocked ? 'Вернуть сцену на проекторы' : 'Затемнить/закрыть сцену на проекторах'"
+            @click="toggleBlocked"
+          >
+            {{ blocked ? 'Показать' : 'Заглушить' }}
+          </button>
+          <button
+            class="btn small"
+            :disabled="!active"
+            title="Поставить на паузу и заглушить сцену"
+            @click="pauseAndBlock"
+          >
+            Пауза + заглушить
+          </button>
+          <button class="btn small ghost" :title="fadeInTitle" @click="fade('in')">
+            <img class="btn-icon" :src="fadeInIcon" alt="" /> Fade in
+          </button>
+          <button class="btn small ghost" :title="fadeOutTitle" @click="fade('out')">
+            <img class="btn-icon" :src="fadeOutIcon" alt="" /> Fade out
+          </button>
+          <button
+            class="btn small ghost"
+            title="Плавно погасить, поставить на паузу и заглушить сцену"
+            @click="fadeOutPauseBlock"
+          >
+            <img class="btn-icon" :src="fadeOutIcon" alt="" /> Fade out (пауза + заглушить)
+          </button>
+          <VolumeSlider
+            :modelValue="item.volume ?? 1"
+            label="Трек"
+            @update:modelValue="value => emit('volume', value)"
+          />
+          <span class="time-badge">{{ formatTime(position) }} / {{ formatTime(duration) }}</span>
+        </div>
+      </template>
+
+      <template v-else-if="item.type === 'image'">
+        <div class="preview-row">
+          <div class="image-preview">
+            <img :src="thumbUrl || originalUrl" :alt="item.title" />
+          </div>
+          <div class="preview-actions">
+            <button class="btn small primary" @click="togglePlay">
+              {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
+            </button>
+            <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
+          </div>
+        </div>
+      </template>
+
+      <template v-else-if="item.type === 'presentation'">
+        <div class="preview-row">
+          <div class="image-preview pdf-preview" @click="openPages" title="Открыть все страницы">
+            <PdfPageThumb
+              v-if="active && displayPage"
+              :collectionId="collectionId"
+              :itemId="item.id"
+              :page="displayPage"
+              :width="320"
+            />
+            <img v-else-if="thumbUrl" :src="thumbUrl" alt="" />
+            <span v-else class="muted">PDF</span>
+          </div>
+          <div class="preview-actions">
+            <div class="pdf-controls">
+              <button class="btn small" :disabled="displayPage <= 1" @click="setPage(displayPage - 1)">◀</button>
+              <input
+                class="page-input"
+                type="number"
+                :min="1"
+                :max="pagesCount"
+                :value="displayPage"
+                @change="e => setPage(Number((e.target as HTMLInputElement).value))"
+              />
+              <span class="muted">/ {{ pagesCount }}</span>
+              <button class="btn small" :disabled="displayPage >= pagesCount" @click="setPage(displayPage + 1)">▶</button>
+              <button class="btn small ghost" title="Все страницы" @click="openPages">
+                <img class="btn-icon" :src="pagesIcon" alt="" /> Страницы
+              </button>
+            </div>
+            <button class="btn small primary" @click="togglePlay">
+              {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
+            </button>
+            <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
+          </div>
+        </div>
+        <Teleport to="body">
+          <div v-if="pagesOpen" class="modal-backdrop" @click.self="pagesOpen = false">
+            <div class="modal pages-modal">
+              <header class="modal-head">
+                <h2>Страницы — {{ item.title }}</h2>
+                <button class="icon-btn" @click="pagesOpen = false">✕</button>
+              </header>
+              <div class="modal-body pages-grid">
+                <button
+                  v-for="p in pagesCount"
+                  :key="p"
+                  class="page-tile"
+                  :class="{ current: p === displayPage }"
+                  @click="choosePage(p)"
+                >
+                  <PdfPageThumb :collectionId="collectionId" :itemId="item.id" :page="p" :width="240" />
+                  <span>{{ p }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </Teleport>
+      </template>
+
+      <template v-else>
+        <p class="muted">Этот тип файла пока не поддерживается для воспроизведения.</p>
+      </template>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.track-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+  transition: border-color 0.15s, background 0.15s;
+}
+.track-card.selected {
+  border-color: rgba(124, 211, 255, 0.65);
+  background: rgba(124, 211, 255, 0.07);
+}
+.track-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(124, 211, 255, 0.35);
+}
+.track-card.missing {
+  border-color: rgba(255, 120, 120, 0.45);
+}
+.track-card.playing .track-title {
+  color: var(--accent);
+}
+.track-card.is-label {
+  background: rgba(255, 255, 255, 0.025);
+}
+.track-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  min-height: 54px;
+}
+.drag-handle {
+  width: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  opacity: 0.55;
+}
+.drag-handle img {
+  width: 14px;
+  height: 14px;
+}
+.track-check {
+  accent-color: var(--accent);
+  cursor: pointer;
+  width: 15px;
+  height: 15px;
+}
+.track-thumb {
+  width: 76px;
+  height: 43px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.track-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.track-thumb .type-icon {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  opacity: 0.8;
+}
+.track-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.track-title {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.label-title {
+  font-weight: 600;
+  color: #ffd68a;
+}
+.track-duration {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.missing-badge {
+  font-size: 11px;
+  color: #ff8a8a;
+  border: 1px solid rgba(255, 130, 130, 0.4);
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.track-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.icon-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 15px;
+}
+.icon-btn img {
+  width: 15px;
+  height: 15px;
+}
+.icon-btn.subtle {
+  opacity: 0.65;
+}
+.icon-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 1;
+}
+.icon-btn.accent {
+  background: rgba(124, 211, 255, 0.16);
+  color: var(--accent);
+}
+.icon-btn.danger:hover {
+  background: rgba(255, 100, 100, 0.15);
+}
+.inline-input {
+  flex: 1;
+  min-width: 120px;
+  font-size: 14px;
+  padding: 4px 8px;
+}
+.track-body {
+  padding: 8px 14px 14px 40px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.missing-note {
+  font-size: 12px;
+  color: #ff9f9f;
+  background: rgba(255, 90, 90, 0.08);
+  border: 1px solid rgba(255, 120, 120, 0.25);
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+.media-row {
+  display: flex;
+  align-items: center;
+}
+.video-preview-row {
+  display: flex;
+  align-items: center;
+}
+.video-preview-box {
+  width: 240px;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #000;
+}
+.controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.btn-icon {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+}
+.time-badge {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.preview-row {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+.image-preview {
+  width: 180px;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.image-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.preview-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.pdf-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.page-input {
+  width: 64px;
+  text-align: center;
+}
+.pages-modal {
+  width: min(1000px, 92vw);
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+}
+.pages-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+  overflow: auto;
+}
+.page-tile {
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 8px;
+  padding: 6px;
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+}
+.page-tile.current {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.page-tile:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+</style>

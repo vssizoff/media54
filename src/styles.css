@@ -1,0 +1,340 @@
+/* ---------------------------------------------------------------------------
+ * Media54 — глобальные стили тёмной темы.
+ *
+ * Здесь только базовые токены (цвета, радиусы, шрифты), сброс стилей и
+ * переиспользуемые классы для кнопок/модалок/полей. Стили конкретных
+ * компонентов лежат в их <style scoped>-блоках.
+ * ------------------------------------------------------------------------- */
+:root {
+  --bg: #0c1018;
+  --bg-elevated: #121824;
+  --panel: #151c2a;
+  --panel-soft: #101622;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #eef2f8;
+  --muted: #8f9bb0;
+  --accent: #7cd3ff;
+  --accent-strong: #4fb9ee;
+  --accent-ink: #06121c;
+  --danger: #ff7b7b;
+  --warn: #ffc46b;
+  --ok: #7ce3a7;
+  --radius: 10px;
+  --radius-sm: 7px;
+  --shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+  font-family: Inter, 'Segoe UI', Roboto, 'DejaVu Sans', system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  min-height: 100%;
+  background: var(--bg);
+}
+
+body {
+  overflow: hidden;
+  user-select: none;
+}
+
+a {
+  color: var(--accent);
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+input[type='text'],
+input[type='number'],
+input[type='search'],
+input:not([type]),
+select {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 10px;
+  outline: none;
+  min-width: 0;
+  user-select: text;
+}
+
+input:focus,
+select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(124, 211, 255, 0.18);
+}
+
+input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+/* ------------------------------- Кнопки ---------------------------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.14s, border-color 0.14s, opacity 0.14s, transform 0.08s;
+}
+.btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.btn.primary:hover:not(:disabled) {
+  background: #99dfff;
+  border-color: #99dfff;
+}
+.btn.danger {
+  border-color: rgba(255, 123, 123, 0.45);
+  color: #ffb0b0;
+  background: rgba(255, 100, 100, 0.08);
+}
+.btn.danger:hover:not(:disabled) {
+  background: rgba(255, 100, 100, 0.18);
+}
+.btn.ghost {
+  background: transparent;
+  border-color: var(--border);
+}
+.btn.ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.07);
+}
+.btn.small {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+.btn.icon {
+  padding: 5px 7px;
+}
+.btn-icon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+/* ------------------------------- Модалки --------------------------------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(4, 8, 14, 0.68);
+  backdrop-filter: blur(3px);
+  animation: fade-in 0.12s ease-out;
+}
+.modal {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  max-width: 92vw;
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: pop-in 0.14s ease-out;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.modal-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+.modal-body {
+  padding: 16px 18px;
+  overflow: auto;
+  user-select: text;
+}
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: rgba(0, 0, 0, 0.12);
+}
+.icon-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 15px;
+  flex: none;
+}
+.icon-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+/* --------------------------- Поля и списки ------------------------------- */
+.confirm-modal {
+  width: min(440px, 92vw);
+}
+.confirm-modal p {
+  margin: 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+/* --------------------------- Drag-and-drop ------------------------------- */
+body.drop-active::after {
+  content: 'Отпустите файлы, чтобы импортировать в коллекцию';
+  position: fixed;
+  inset: 12px;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgba(12, 16, 24, 0.86);
+  border: 2px dashed var(--accent);
+  border-radius: 18px;
+  pointer-events: none;
+}
+
+/* ------------------------------ Скроллбары ------------------------------- */
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+  background-clip: padding-box;
+  border: 2px solid transparent;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Контекстное меню рендерится через Teleport в body. */
+.context-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 210px;
+  padding: 5px;
+  background: #1a2232;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.context-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.context-menu button:hover:not(:disabled) {
+  background: rgba(124, 211, 255, 0.14);
+}
+.context-menu button.danger {
+  color: #ff9c9c;
+}
+.context-menu button.danger:hover:not(:disabled) {
+  background: rgba(255, 100, 100, 0.16);
+}
+.context-menu button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.context-menu .separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}

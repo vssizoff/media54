@@ -1,0 +1,129 @@
+/**
+ * Тонкая типизированная обёртка над Tauri invoke/listen.
+ * Все команды соответствуют `#[tauri::command]` в `src-tauri/src/lib.rs`.
+ * `assetUrl`/`assetForItem` превращают абсолютные пути в URL asset-протокола.
+ */
+import { invoke } from '@tauri-apps/api/core'
+import { convertFileSrc } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import type {
+  Collection,
+  CollectionChanged,
+  CollectionSummary,
+  ImportProgress,
+  LoadResult,
+  MonitorInfo,
+  PlayerState,
+  StageState
+} from './types'
+
+export function assetUrl(path?: string | null): string {
+  if (!path) return ''
+  if (path.startsWith('http://') || path.startsWith('https://') || path.startsWith('asset:')) return path
+  try {
+    return convertFileSrc(path)
+  } catch {
+    return path
+  }
+}
+
+export function resolveItemPath(dir: string, trackPath: string): string {
+  if (trackPath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trackPath)) return trackPath
+  return `${dir}/${trackPath}`
+}
+
+export function assetForItem(dir: string, rel?: string | null): string {
+  if (!rel) return ''
+  if (rel.startsWith('/') || /^[A-Za-z]:[\\/]/.test(rel)) return assetUrl(rel)
+  return assetUrl(`${dir}/${rel}`)
+}
+
+export const api = {
+  collectionsList: () => invoke<CollectionSummary[]>('collections_list'),
+  collectionCreate: (title?: string) => invoke<LoadResult>('collection_create', { title }),
+  collectionLoad: (id: string) => invoke<LoadResult>('collection_load', { id }),
+  collectionSave: (collection: Collection, sourceWindow?: string) =>
+    invoke<void>('collection_save', { collection, sourceWindow }),
+  collectionRename: (id: string, title: string, sourceWindow?: string) =>
+    invoke<void>('collection_rename', { id, title, sourceWindow }),
+  collectionDelete: (id: string) => invoke<void>('collection_delete', { id }),
+  importFiles: (collectionId: string, paths: string[], mode: 'copy' | 'reference', sourceWindow?: string) =>
+    invoke<void>('import_files', { collectionId, paths, mode, sourceWindow }),
+  ensureWaveform: (collectionId: string, itemId: string) =>
+    invoke<number[]>('ensure_waveform', { collectionId, itemId }),
+  ensureVideoPreview: (collectionId: string, itemId: string) =>
+    invoke<string>('ensure_video_preview', { collectionId, itemId }),
+  ensurePdfPage: (collectionId: string, itemId: string, page: number, width = 1920) =>
+    invoke<string>('ensure_pdf_page', { collectionId, itemId, page, width }),
+  exportArchive: (collectionId: string, dest: string, includeReferenced: boolean) =>
+    invoke<string>('collection_export_archive', { collectionId, dest, includeReferenced }),
+  importArchive: (zipPath: string) =>
+    invoke<LoadResult>('collection_import_archive', { zipPath }),
+
+  listMonitors: () => invoke<MonitorInfo[]>('list_monitors'),
+  stageGet: (collectionId?: string) =>
+    invoke<StageState>('stage_get', collectionId ? { collectionId } : {}),
+  playerGetState: (collectionId?: string) =>
+    invoke<PlayerState>('player_get_state', collectionId ? { collectionId } : {}),
+  stageShowItem: (
+    collectionId: string,
+    itemId: string,
+    options?: { autoplay?: boolean; start?: number; page?: number; reveal?: boolean }
+  ) =>
+    invoke<void>('stage_show_item', {
+      collectionId,
+      itemId,
+      autoplay: options?.autoplay,
+      start: options?.start,
+      page: options?.page,
+      reveal: options?.reveal
+    }),
+  stageSetPage: (collectionId: string, page: number) =>
+    invoke<void>('stage_set_page', { collectionId, page }),
+  stagePause: (collectionId: string) => invoke<void>('stage_pause', { collectionId }),
+  stageResume: (collectionId: string) => invoke<void>('stage_resume', { collectionId }),
+  stageResumeReveal: (collectionId: string) =>
+    invoke<void>('stage_resume_reveal', { collectionId }),
+  stageSeek: (collectionId: string, sec: number) =>
+    invoke<void>('stage_seek', { collectionId, sec }),
+  stageSetBlocked: (collectionId: string, blocked: boolean) =>
+    invoke<void>('stage_set_blocked', { collectionId, blocked }),
+  stagePauseAndBlock: (collectionId: string) =>
+    invoke<void>('stage_pause_and_block', { collectionId }),
+  stageClose: (collectionId: string) => invoke<void>('stage_close', { collectionId }),
+
+  setTrackVolume: (collectionId: string, itemId: string, volume: number) =>
+    invoke<number>('player_set_track_volume', { collectionId, itemId, volume }),
+  setMasterVolume: (collectionId: string, volume: number) =>
+    invoke<number>('player_set_master_volume', { collectionId, volume }),
+  playerFade: (
+    collectionId: string,
+    direction: 'in' | 'out',
+    pauseAfter: boolean,
+    blockAfter = false
+  ) =>
+    invoke<void>('player_fade', { collectionId, direction, pauseAfter, blockAfter }),
+  playerFadePauseBlock: (collectionId: string) =>
+    invoke<void>('player_fade_pause_block', { collectionId }),
+
+  openWorkspaceWindow: (collectionId: string) =>
+    invoke<void>('open_workspace_window', { collectionId }),
+  openProjectorWindow: (collectionId: string, index: number) =>
+    invoke<void>('open_projector_window', { collectionId, index }),
+  previewToggle: () => invoke<boolean>('preview_toggle')
+}
+
+export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
+  return listen<T>(name, event => handler(event.payload))
+}
+
+export type {
+  Collection,
+  CollectionChanged,
+  CollectionSummary,
+  ImportProgress,
+  LoadResult,
+  MonitorInfo,
+  PlayerState,
+  StageState
+}
