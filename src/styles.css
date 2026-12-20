@@ -236,19 +236,23 @@ input[type='checkbox'] {
 
 /* --------------------------- Drag-and-drop ------------------------------- */
 body.drop-active::after {
-  content: 'Отпустите файлы, чтобы импортировать в коллекцию';
+  content: 'Отпустите файлы в нужное место списка треков';
   position: fixed;
-  inset: 12px;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
   z-index: 2000;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 18px;
+  padding: 9px 18px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--accent);
-  background: rgba(12, 16, 24, 0.86);
+  background: rgba(12, 16, 24, 0.94);
   border: 2px dashed var(--accent);
-  border-radius: 18px;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
   pointer-events: none;
 }
 

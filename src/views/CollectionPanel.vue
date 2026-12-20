@@ -152,7 +152,7 @@ function onExternalCollectionChanged(e: Event) {
 }
 
 /* ------------------------------ Модалки -------------------------------- */
-const importDialog = ref<{ paths: string[]; insertAfterIndex: number | null } | null>(null)
+const importDialog = ref<{ paths: string[]; insertIndex: number | null } | null>(null)
 const importBusy = ref(false)
 const importProgress = ref<ImportProgress | null>(null)
 
@@ -333,7 +333,7 @@ const uuid = () =>
     ? crypto.randomUUID()
     : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
-async function pickFiles(insertAfterIndex: number | null) {
+async function pickFiles(insertIndex: number | null = 0) {
   if (!collection.value) return
   try {
     const picked = await openDialog({
@@ -343,18 +343,22 @@ async function pickFiles(insertAfterIndex: number | null) {
     if (!picked) return
     const paths = Array.isArray(picked) ? picked : [picked]
     if (!paths.length) return
-    importDialog.value = { paths, insertAfterIndex }
+    importDialog.value = { paths, insertIndex }
   } catch (e) {
     flash(`Не удалось открыть диалог выбора файлов: ${e}`)
   }
 }
 
 /**
- * Импорт файлов через backend. Если импорт запущен из контекстного меню
- * («Добавить файл ниже»), новые элементы переносятся в позицию после
- * указанного трека и коллекция сохраняется ещё раз.
+ * Импорт файлов через backend. Новые элементы переносятся в указанную
+ * позицию коллекции (начало, место drag-and-drop или «после трека» из
+ * контекстного меню) и коллекция сохраняется ещё раз.
  */
-async function runImport(paths: string[], mode: 'copy' | 'reference', insertAfterIndex: number | null) {
+async function runImport(
+  paths: string[],
+  mode: 'copy' | 'reference',
+  insertIndex: number | null
+) {
   if (!collection.value) return
   importBusy.value = true
   importProgress.value = {
@@ -371,12 +375,12 @@ async function runImport(paths: string[], mode: 'copy' | 'reference', insertAfte
   try {
     await api.importFiles(props.collectionId, paths, mode, props.windowLabel)
     await reload()
-    if (collection.value && insertAfterIndex != null) {
+    if (collection.value && insertIndex != null) {
       const col = collection.value
       const added = col.items.filter(i => !beforeIds.has(i.id))
       if (added.length) {
         col.items = col.items.filter(i => beforeIds.has(i.id))
-        const at = Math.min(insertAfterIndex + 1, col.items.length)
+        const at = Math.max(0, Math.min(insertIndex, col.items.length))
         col.items.splice(at, 0, ...added)
         await flushSave()
       }
@@ -402,7 +406,7 @@ async function onImportConfirm(mode: 'copy' | 'reference') {
   const dialog = importDialog.value
   importDialog.value = null
   if (!dialog) return
-  await runImport(dialog.paths, mode, dialog.insertAfterIndex)
+  await runImport(dialog.paths, mode, dialog.insertIndex)
 }
 
 async function refreshSummaries() {
@@ -411,7 +415,7 @@ async function refreshSummaries() {
   window.dispatchEvent(new CustomEvent('media54:collections-changed'))
 }
 
-async function addLabelBelow(index: number | null) {
+async function addLabelAt(insertIndex: number) {
   if (!collection.value) return
   const item: Track = {
     id: uuid(),
@@ -419,7 +423,7 @@ async function addLabelBelow(index: number | null) {
     title: 'Метка',
     volume: 1
   }
-  const at = index == null ? collection.value.items.length : Math.min(index + 1, collection.value.items.length)
+  const at = Math.max(0, Math.min(insertIndex, collection.value.items.length))
   collection.value.items.splice(at, 0, item)
   await flushSave()
   // Сразу открываем редактирование названия созданной метки.
@@ -456,8 +460,8 @@ const contextItems = computed<ContextMenuItem[]>(() => {
       ? [item.id]
       : []
   return [
-    { label: 'Добавить файл ниже', action: () => void pickFiles(idx) },
-    { label: 'Добавить метку ниже', action: () => void addLabelBelow(idx) },
+    { label: 'Добавить файл ниже', action: () => void pickFiles(idx + 1) },
+    { label: 'Добавить метку ниже', action: () => void addLabelAt(idx + 1) },
     { separator: true, label: '' },
     {
       label: 'Переименовать',
@@ -478,8 +482,54 @@ const contextItems = computed<ContextMenuItem[]>(() => {
 /* --------------------------- Drag-and-drop ----------------------------- */
 const draggingIds = ref<string[]>([])
 const dropTarget = ref<{ index: number; pos: 'before' | 'after' } | null>(null)
+const tracksArea = ref<HTMLElement | null>(null)
+const osDragOver = ref(false)
 
-function onDragStart(e: DragEvent, item: Track, idx: number) {
+function setDropIndicatorForInsertIndex(insertIndex: number | null) {
+  const list = collection.value?.items ?? []
+  if (insertIndex == null || !list.length) {
+    dropTarget.value = null
+    return
+  }
+  if (insertIndex >= list.length) {
+    dropTarget.value = { index: list.length - 1, pos: 'after' }
+  } else {
+    dropTarget.value = { index: Math.max(0, insertIndex), pos: 'before' }
+  }
+}
+
+/** Вычисляет позицию вставки (0..items.length) по координатам в CSS-пикселях. */
+function insertIndexAtPoint(clientX: number, clientY: number): number | null {
+  const area = tracksArea.value
+  if (!area) return null
+  const areaRect = area.getBoundingClientRect()
+  if (
+    clientX < areaRect.left ||
+    clientX > areaRect.right ||
+    clientY < areaRect.top ||
+    clientY > areaRect.bottom
+  ) {
+    return null
+  }
+  const list = collection.value?.items ?? []
+  if (!list.length) return 0
+  const nodes = area.querySelectorAll<HTMLElement>('.track-wrap')
+  let index = 0
+  for (const node of nodes) {
+    const rect = node.getBoundingClientRect()
+    if (clientY < rect.top + rect.height / 2) return index
+    index++
+  }
+  return Math.min(index, list.length)
+}
+
+function insertIndexFromPhysical(position: { x: number; y: number } | undefined): number | null {
+  if (!position) return null
+  const dpr = window.devicePixelRatio || 1
+  return insertIndexAtPoint(position.x / dpr, position.y / dpr)
+}
+
+function onDragStart(e: DragEvent, item: Track, _idx: number) {
   // Если перетаскиваемый трек входит в множественное выделение — двигаем
   // всю группу, иначе только его.
   const ids =
@@ -487,58 +537,60 @@ function onDragStart(e: DragEvent, item: Track, idx: number) {
       ? items.value.filter(i => selected.value.has(i.id)).map(i => i.id)
       : [item.id]
   draggingIds.value = ids
+  dropTarget.value = null
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move'
     e.dataTransfer.setData('text/plain', item.id)
     try {
-      e.dataTransfer.setDragImage((e.target as HTMLElement).parentElement || (e.target as HTMLElement), 12, 12)
+      e.dataTransfer.setDragImage(
+        (e.target as HTMLElement).parentElement || (e.target as HTMLElement),
+        12,
+        12
+      )
     } catch {
       /* setDragImage может быть недоступен */
     }
   }
-  void idx
 }
 
-function onDragOverCard(e: DragEvent, index: number) {
+function onTracksDragOver(e: DragEvent) {
   if (!draggingIds.value.length) return
   e.preventDefault()
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  const el = e.currentTarget as HTMLElement
-  const rect = el.getBoundingClientRect()
-  const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-  if (!dropTarget.value || dropTarget.value.index !== index || dropTarget.value.pos !== pos) {
-    dropTarget.value = { index, pos }
+  const index = insertIndexAtPoint(e.clientX, e.clientY)
+  if (index == null) {
+    dropTarget.value = null
+    return
   }
+  setDropIndicatorForInsertIndex(index)
 }
 
-function onDropCard(e: DragEvent) {
+function onTracksDragLeave(e: DragEvent) {
+  if (!draggingIds.value.length) return
+  const area = e.currentTarget as HTMLElement
+  const related = e.relatedTarget as Node | null
+  if (related && area.contains(related)) return
+  dropTarget.value = null
+}
+
+function onTracksDrop(e: DragEvent) {
+  if (!draggingIds.value.length) return
   e.preventDefault()
   const dragged = new Set(draggingIds.value)
-  const target = dropTarget.value
+  const index = insertIndexAtPoint(e.clientX, e.clientY)
   draggingIds.value = []
   dropTarget.value = null
-  if (!collection.value || !dragged.size || !target) return
+  if (!collection.value || !dragged.size || index == null) return
 
   const list = collection.value.items
-  const anchor = list[target.index]
-  const anchorId = anchor?.id
-  const anchorSide = target.pos
-
   const moving = list.filter(i => dragged.has(i.id))
   const remaining = list.filter(i => !dragged.has(i.id))
-  let insertAt = remaining.length
-  if (anchorId && !dragged.has(anchorId)) {
-    const ai = remaining.findIndex(i => i.id === anchorId)
-    if (ai >= 0) insertAt = ai + (anchorSide === 'after' ? 1 : 0)
-  } else if (anchorId) {
-    // Якорь сам перетаскивается — ставим группу на его прежнее место.
-    const origIdx = list.findIndex(i => i.id === anchorId)
-    let beforeCount = 0
-    for (let i = 0; i < origIdx; i++) if (!dragged.has(list[i].id)) beforeCount++
-    insertAt = beforeCount + (anchorSide === 'after' ? 1 : 0)
-  }
-  insertAt = Math.max(0, Math.min(remaining.length, insertAt))
-  remaining.splice(insertAt, 0, ...moving)
+  // Сколько НЕперетаскиваемых элементов стояло до точки вставки — это и есть
+  // позиция вставки в списке без перетаскиваемых элементов.
+  const insertAt = list
+    .slice(0, index)
+    .filter(i => !dragged.has(i.id)).length
+  remaining.splice(Math.max(0, Math.min(insertAt, remaining.length)), 0, ...moving)
   collection.value.items = remaining
   void flushSave()
 }
@@ -557,12 +609,27 @@ async function setupOsDrop() {
       const payload = event.payload
       if (payload.type === 'enter' || payload.type === 'over') {
         document.body.classList.add('drop-active')
+        osDragOver.value = true
+        const index = insertIndexFromPhysical(payload.position)
+        setDropIndicatorForInsertIndex(index)
       } else if (payload.type === 'leave') {
         document.body.classList.remove('drop-active')
+        osDragOver.value = false
+        dropTarget.value = null
       } else if (payload.type === 'drop') {
+        const index = insertIndexFromPhysical(payload.position)
         document.body.classList.remove('drop-active')
+        osDragOver.value = false
+        dropTarget.value = null
         const paths = (payload.paths || []).filter(Boolean)
-        if (paths.length) importDialog.value = { paths, insertAfterIndex: null }
+        if (paths.length) {
+          // Если отпустить вне списка треков — импортируем в начало/конец
+          // безопасно: в конец, как раньше; внутри списка — в точное место.
+          importDialog.value = {
+            paths,
+            insertIndex: index ?? items.value.length
+          }
+        }
       }
     })
   } catch (e) {
@@ -885,6 +952,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
   document.body.classList.remove('drop-active')
+  osDragOver.value = false
   unlistenDragDrop?.()
   if (notifyTimer != null) window.clearTimeout(notifyTimer)
   if (highlightTimer != null) window.clearTimeout(highlightTimer)
@@ -938,21 +1006,35 @@ onBeforeUnmount(() => {
           <button v-if="selected.size" class="btn small ghost" @click="clearSelection">
             Снять выделение
           </button>
-          <button class="btn small" :disabled="importBusy" @click="pickFiles(null)">
+          <button class="btn small" :disabled="importBusy" @click="pickFiles(0)">
             <img class="btn-icon" :src="addIcon" alt="" /> Добавить файлы
+          </button>
+          <button class="btn small" :disabled="importBusy" @click="addLabelAt(0)">
+            Добавить метку
           </button>
         </div>
       </header>
 
       <div class="panel-columns">
         <!-- Список треков -->
-        <main class="tracks-area" @contextmenu.prevent="onListContextMenu">
-          <div v-if="!items.length" class="tracks-empty">
+        <main
+          ref="tracksArea"
+          class="tracks-area"
+          @contextmenu.prevent="onListContextMenu"
+          @dragover="onTracksDragOver"
+          @dragleave="onTracksDragLeave"
+          @drop="onTracksDrop"
+        >
+          <div
+            v-if="!items.length"
+            class="tracks-empty"
+            :class="{ 'drop-target': osDragOver }"
+          >
             <p class="empty-title">Коллекция пуста</p>
             <p class="muted">
               Нажмите «Добавить файлы» или перетащите аудио, видео, изображения и PDF прямо в окно.
             </p>
-            <button class="btn primary" @click="pickFiles(null)">+ Добавить файлы</button>
+            <button class="btn primary" @click="pickFiles(0)">+ Добавить файлы</button>
           </div>
 
           <TransitionGroup v-else name="track-list" tag="div" class="track-list">
@@ -966,8 +1048,6 @@ onBeforeUnmount(() => {
                 'drop-after': dropTarget && dropTarget.index === index && dropTarget.pos === 'after',
                 dragging: draggingIds.includes(item.id)
               }"
-              @dragover="onDragOverCard($event, index)"
-              @drop="onDropCard"
             >
               <TrackCard
                 :item="item"
@@ -1391,6 +1471,10 @@ onBeforeUnmount(() => {
 .tracks-empty p {
   margin: 0;
   max-width: 420px;
+}
+.tracks-empty.drop-target {
+  border-color: var(--accent);
+  background: rgba(124, 211, 255, 0.06);
 }
 .track-list {
   position: relative;
