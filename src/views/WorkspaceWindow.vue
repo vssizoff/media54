@@ -17,6 +17,11 @@ import { api } from '../api'
 import LauncherView from './LauncherView.vue'
 import CollectionPanel from './CollectionPanel.vue'
 import PlaylistsView from './PlaylistsView.vue'
+import Icon from '../components/Icon.vue'
+
+import collectionsIcon from '../assets/collections.svg'
+import playlistIcon from '../assets/playlist.svg'
+import addIcon from '../assets/add.svg'
 
 interface Tab {
   id: string
@@ -138,12 +143,14 @@ async function detachTab(id: string) {
 }
 
 function openLauncher() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   showLauncher.value = true
   showPlaylists.value = false
   void syncWindowTitle()
 }
 
 function openPlaylists() {
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   showPlaylists.value = true
   showLauncher.value = false
   void syncWindowTitle()
@@ -306,7 +313,7 @@ onBeforeUnmount(() => {
         title="Коллекции"
         @click="openLauncher"
       >
-        <span class="brand-mark">M54</span>
+        <span class="brand-mark"><Icon :src="collectionsIcon" /></span>
         <span class="brand-label">Коллекции</span>
       </button>
       <button
@@ -315,14 +322,14 @@ onBeforeUnmount(() => {
         title="Плейлисты"
         @click="openPlaylists"
       >
-        ♫ Плейлисты
+        <Icon :src="playlistIcon" class="nav-icon" /> Плейлисты
       </button>
       <div class="tabs-scroll">
         <div
           v-for="tab in tabs"
           :key="tab.id"
           class="tab"
-          :class="{ active: !showLauncher && activeId === tab.id }"
+          :class="{ active: !showLauncher && !showPlaylists && activeId === tab.id }"
           :title="tab.title"
           @click="onTabClick(tab.id)"
           @mousedown="onTabMouseDown($event, tab.id)"
@@ -340,7 +347,9 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <button class="new-tab-btn" title="Открыть коллекцию" @click="openLauncher">+</button>
+      <button class="new-tab-btn" title="Открыть коллекцию" @click="openLauncher">
+        <Icon :src="addIcon" />
+      </button>
     </nav>
 
     <div v-if="missingTools.length" class="runtime-warning" role="status">
@@ -379,7 +388,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
-  background: #0a0f17;
+  background: #08100b;
   border-bottom: 1px solid var(--border);
   flex: none;
   min-height: 42px;
@@ -401,7 +410,7 @@ onBeforeUnmount(() => {
 }
 .brand-btn.active {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.1);
+  background: rgba(111, 227, 161, 0.1);
 }
 .nav-btn {
   display: inline-flex;
@@ -422,7 +431,7 @@ onBeforeUnmount(() => {
 }
 .nav-btn.active {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.1);
+  background: rgba(111, 227, 161, 0.1);
   color: var(--accent);
 }
 .brand-mark {
@@ -435,11 +444,19 @@ onBeforeUnmount(() => {
   font-size: 10px;
   font-weight: 800;
   color: var(--accent-ink);
-  background: linear-gradient(135deg, #9fe4ff, #4fb9ee);
+  background: linear-gradient(135deg, #a9f0c4, #3fc97e);
+}
+.brand-mark .app-icon {
+  width: 15px;
+  height: 15px;
 }
 .brand-label {
   font-size: 12px;
   font-weight: 600;
+}
+.nav-icon {
+  width: 15px;
+  height: 15px;
 }
 .tabs-scroll {
   display: flex;
@@ -510,6 +527,9 @@ onBeforeUnmount(() => {
   color: #ffb3b3;
 }
 .new-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted);

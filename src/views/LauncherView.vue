@@ -15,7 +15,12 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { api, assetUrl } from '../api'
 import type { ArchiveProgress, CollectionSummary } from '../types'
+import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+
+import addIcon from '../assets/add.svg'
+import renameIcon from '../assets/rename.svg'
+import removeIcon from '../assets/remove.svg'
 
 const emit = defineEmits<{
   (e: 'open', collectionId: string, newWindow?: boolean): void
@@ -199,7 +204,9 @@ async function importArchive() {
           aria-label="Поиск коллекций"
         />
         <button class="btn" :disabled="busy" @click="importArchive">Импорт архива</button>
-        <button class="btn primary" :disabled="busy" @click="openCreate">+ Новая коллекция</button>
+        <button class="btn primary" :disabled="busy" @click="openCreate">
+          <Icon class="btn-icon" :src="addIcon" /> Новая коллекция
+        </button>
       </div>
     </header>
 
@@ -225,7 +232,7 @@ async function importArchive() {
           }}
         </p>
         <button v-if="!collections.length" class="btn primary" @click="openCreate">
-          + Новая коллекция
+          <Icon class="btn-icon" :src="addIcon" /> Новая коллекция
         </button>
       </div>
       <div v-else class="collection-grid">
@@ -256,16 +263,24 @@ async function importArchive() {
               Отдельно
             </button>
             <span class="spacer"></span>
-            <button class="btn small ghost" title="Переименовать" @click="openRename(col)">✎</button>
+            <button
+              class="btn small ghost icon"
+              data-tip="Переименовать"
+              aria-label="Переименовать"
+              @click="openRename(col)"
+            >
+              <Icon :src="renameIcon" />
+            </button>
             <button class="btn small ghost" title="Экспорт архива" @click="exportTarget = col">
               ⇩
             </button>
             <button
-              class="btn small ghost danger-icon"
-              title="Удалить коллекцию"
+              class="btn small ghost icon danger-icon"
+              data-tip="Удалить коллекцию"
+              aria-label="Удалить коллекцию"
               @click="deleteTarget = col"
             >
-              ✕
+              <Icon :src="removeIcon" />
             </button>
           </div>
         </article>
@@ -344,7 +359,7 @@ async function importArchive() {
   padding: 7px 28px;
   font-size: 12px;
   color: var(--accent);
-  background: rgba(124, 211, 255, 0.08);
+  background: rgba(111, 227, 161, 0.08);
   border-bottom: 1px solid var(--border);
 }
 .launcher {
@@ -353,7 +368,7 @@ async function importArchive() {
   flex-direction: column;
   overflow: hidden;
   background:
-    radial-gradient(900px 420px at 15% -10%, rgba(124, 211, 255, 0.09), transparent 60%),
+    radial-gradient(900px 420px at 15% -10%, rgba(111, 227, 161, 0.09), transparent 60%),
     var(--bg);
 }
 .launcher-head {
@@ -381,8 +396,8 @@ async function importArchive() {
   font-size: 14px;
   letter-spacing: 0.04em;
   color: var(--accent-ink);
-  background: linear-gradient(135deg, #9fe4ff, #4fb9ee);
-  box-shadow: 0 8px 24px rgba(79, 185, 238, 0.28);
+  background: linear-gradient(135deg, #a9f0c4, #3fc97e);
+  box-shadow: 0 8px 24px rgba(63, 201, 126, 0.28);
 }
 .brand h1 {
   margin: 0;
@@ -454,13 +469,13 @@ async function importArchive() {
   transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
 }
 .collection-card:hover {
-  border-color: rgba(124, 211, 255, 0.45);
+  border-color: rgba(111, 227, 161, 0.45);
   transform: translateY(-2px);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
 }
 .card-cover {
   aspect-ratio: 16 / 9;
-  background: linear-gradient(140deg, #182233, #0d131e);
+  background: linear-gradient(140deg, #14211a, #0b120e);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -476,7 +491,7 @@ async function importArchive() {
   font-size: 26px;
   font-weight: 800;
   letter-spacing: 0.08em;
-  color: rgba(124, 211, 255, 0.35);
+  color: rgba(111, 227, 161, 0.35);
 }
 .card-info {
   padding: 12px 14px 6px;

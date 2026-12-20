@@ -116,13 +116,13 @@ function draw() {
       const x = i * step
       const amp = Math.max(0.015, Math.min(1, peaks[i])) * (h / 2 - 3)
       const played = x < playedW
-      ctx.fillStyle = played ? 'rgba(124, 211, 255, 0.95)' : 'rgba(190, 205, 225, 0.28)'
+      ctx.fillStyle = played ? 'rgba(111, 227, 161, 0.95)' : 'rgba(190, 205, 225, 0.28)'
       ctx.fillRect(x, mid - amp, Math.max(1, barW), amp * 2)
     }
   } else {
     ctx.fillStyle = 'rgba(190, 205, 225, 0.25)'
     ctx.fillRect(0, mid - 1, w, 2)
-    ctx.fillStyle = 'rgba(124, 211, 255, 0.9)'
+    ctx.fillStyle = 'rgba(111, 227, 161, 0.9)'
     ctx.fillRect(0, mid - 1, playedW, 2)
   }
   // playhead

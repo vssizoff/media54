@@ -12,6 +12,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { api, assetUrl } from '../api'
+import Icon from '../components/Icon.vue'
 import { appState, emptyPlayer, emptyStage, playerForItem } from '../state'
 
 import audioIcon from '../assets/audio.svg'
@@ -141,7 +142,7 @@ async function hidePreview() {
         <span>Заглушено</span>
       </div>
       <img v-else-if="imageSrc" :src="imageSrc" alt="" draggable="false" />
-      <img v-else-if="previewStage.active" :src="fallbackIcon" class="fallback-icon" alt="" />
+      <Icon v-else-if="previewStage.active" :src="fallbackIcon" class="fallback-icon" />
       <div v-else class="preview-empty">
         <span class="empty-mark">M54</span>
         <span class="muted">Нет активной сцены</span>
@@ -221,14 +222,14 @@ async function hidePreview() {
   font-size: 20px;
   font-weight: 800;
   letter-spacing: 0.08em;
-  color: rgba(124, 211, 255, 0.4);
+  color: rgba(111, 227, 161, 0.4);
 }
 .preview-foot {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 4px 8px;
-  background: rgba(8, 12, 20, 0.94);
+  background: rgba(7, 14, 10, 0.94);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 11px;
   min-height: 26px;

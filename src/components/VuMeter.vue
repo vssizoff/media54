@@ -115,7 +115,7 @@ const peakLabel = computed(() => {
   flex: 1;
   min-width: 2px;
   border-radius: 2px 2px 0 0;
-  background: linear-gradient(to top, #4fd1a5, #7cd3ff);
+  background: linear-gradient(to top, #4fd1a5, #6fe3a1);
   transition: height 0.07s linear;
   opacity: 0.9;
 }

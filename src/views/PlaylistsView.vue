@@ -10,6 +10,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { api, onEvent } from '../api'
 import type { Playlist, PlaylistState, PlaylistSummary, PlaylistTrack } from '../types'
+import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 
 import audioIcon from '../assets/audio.svg'
@@ -17,7 +18,12 @@ import playIcon from '../assets/play.svg'
 import pauseIcon from '../assets/pause.svg'
 import stopIcon from '../assets/stop.svg'
 import dragIcon from '../assets/drag.svg'
-import fadeOutIcon from '../assets/fadeOutPause.svg'
+import fadeOutBlockIcon from '../assets/fadeOutBlock.svg'
+import prevIcon from '../assets/prev.svg'
+import playlistIcon from '../assets/playlist.svg'
+import renameIcon from '../assets/rename.svg'
+import removeIcon from '../assets/remove.svg'
+import nextIcon from '../assets/next.svg'
 
 const playlists = ref<PlaylistSummary[]>([])
 const selectedId = ref<string | null>(null)
@@ -600,7 +606,7 @@ onBeforeUnmount(() => {
   <div class="playlists-view">
     <header class="pl-head">
       <div class="pl-brand">
-        <div class="pl-logo">♫</div>
+        <div class="pl-logo"><Icon :src="playlistIcon" /></div>
         <div>
           <h1>Плейлисты</h1>
           <p class="muted">Аудиотреки по очереди, по кругу — отдельно от коллекций</p>
@@ -643,7 +649,7 @@ onBeforeUnmount(() => {
             :data-playlist-id="pl.id"
             @click="selectPlaylist(pl.id)"
           >
-            <div class="pl-card-icon">♫</div>
+            <div class="pl-card-icon"><Icon :src="playlistIcon" /></div>
             <div class="pl-card-info">
               <h3 :title="pl.title">{{ pl.title }}</h3>
               <p class="muted">
@@ -655,20 +661,22 @@ onBeforeUnmount(() => {
             </div>
             <div class="pl-card-actions">
               <button
-                class="btn small ghost"
-                title="Переименовать"
+                class="btn small ghost icon"
+                data-tip="Переименовать"
+                aria-label="Переименовать"
                 @click.stop="
                   titleModal = { mode: 'rename', id: pl.id, value: pl.title }
                 "
               >
-                ✎
+                <Icon :src="renameIcon" />
               </button>
               <button
-                class="btn small ghost danger-icon"
-                title="Удалить плейлист"
+                class="btn small ghost icon danger-icon"
+                data-tip="Удалить плейлист"
+                aria-label="Удалить плейлист"
                 @click.stop="deleteTarget = pl"
               >
-                ✕
+                <Icon :src="removeIcon" />
               </button>
             </div>
           </article>
@@ -690,22 +698,28 @@ onBeforeUnmount(() => {
               <button class="btn small" :disabled="busy" @click="addTracks">
                 + Добавить аудио
               </button>
-              <button class="btn small ghost" title="Переименовать" @click="openRename">
-                ✎
+              <button
+                class="btn small ghost icon"
+                data-tip="Переименовать"
+                aria-label="Переименовать"
+                @click="openRename"
+              >
+                <Icon :src="renameIcon" />
               </button>
               <button
-                class="btn small ghost danger-icon"
-                title="Удалить плейлист"
+                class="btn small ghost icon danger-icon"
+                data-tip="Удалить плейлист"
+                aria-label="Удалить плейлист"
                 @click="openDeleteCurrent"
               >
-                ✕
+                <Icon :src="removeIcon" />
               </button>
             </div>
           </div>
 
           <div class="player-panel">
             <div class="player-now">
-              <img class="player-track-icon" :src="audioIcon" alt="" />
+              <Icon class="player-track-icon" :src="audioIcon" />
               <div class="player-now-info">
                 <div class="player-now-title">
                   {{
@@ -732,48 +746,49 @@ onBeforeUnmount(() => {
 
             <div class="player-controls">
               <button
-                class="btn small ghost"
-                title="Предыдущий трек"
+                class="btn small ghost icon"
+                data-tip="Предыдущий трек"
+                aria-label="Предыдущий трек"
                 :disabled="!current.tracks.length"
                 @click="prevTrack"
               >
-                ⏮
+                <Icon :src="prevIcon" />
               </button>
               <button
                 class="btn primary player-play-btn"
-                :title="playback.playing ? 'Пауза' : 'Играть'"
+                :data-tip="playback.playing ? 'Пауза' : 'Играть'"
+                :aria-label="playback.playing ? 'Пауза' : 'Играть'"
                 :disabled="!current.tracks.length"
                 @click="togglePlay"
               >
-                <img
-                  class="btn-icon"
-                  :src="playback.playing ? pauseIcon : playIcon"
-                  alt=""
-                />
+                <Icon :src="playback.playing ? pauseIcon : playIcon" />
               </button>
               <button
-                class="btn small ghost"
-                title="Следующий трек"
+                class="btn small ghost icon"
+                data-tip="Следующий трек"
+                aria-label="Следующий трек"
                 :disabled="!current.tracks.length"
                 @click="nextTrack"
               >
-                ⏭
+                <Icon :src="nextIcon" />
               </button>
               <button
                 class="btn small ghost"
-                title="Стоп"
+                data-tip="Стоп"
+                aria-label="Стоп"
                 :disabled="!playback.active"
                 @click="stopPlayback"
               >
-                <img class="btn-icon" :src="stopIcon" alt="" />
+                <Icon :src="stopIcon" />
               </button>
               <button
                 class="btn small ghost"
-                title="Плавно погасить звук и поставить на паузу"
+                data-tip="Плавно погасить звук и поставить на паузу"
+                aria-label="Fade out пауза"
                 :disabled="!playback.playing"
                 @click="fadeOutPause"
               >
-                <img class="btn-icon" :src="fadeOutIcon" alt="" /> Fade out пауза
+                <Icon :src="fadeOutBlockIcon" />
               </button>
             </div>
 
@@ -825,11 +840,10 @@ onBeforeUnmount(() => {
                 :title="track.path"
                 @click="playTrack(track)"
               >
-                <img
+                <Icon
                   class="pl-drag-handle no-select"
                   :src="dragIcon"
-                  alt=""
-                  title="Перетащить"
+                  data-tip="Перетащить"
                   draggable="true"
                   @click.stop
                   @dragstart.stop="onTrackDragStart($event, track)"
@@ -841,7 +855,7 @@ onBeforeUnmount(() => {
                   </template>
                   <template v-else>{{ index + 1 }}</template>
                 </span>
-                <img class="pl-track-icon" :src="audioIcon" alt="" />
+                <Icon class="pl-track-icon" :src="audioIcon" />
                 <div class="pl-track-info">
                   <div class="pl-track-title">{{ track.title }}</div>
                   <div class="pl-track-path muted">{{ basename(track.path) }}</div>
@@ -934,7 +948,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
   background:
-    radial-gradient(900px 420px at 15% -10%, rgba(124, 211, 255, 0.09), transparent 60%),
+    radial-gradient(900px 420px at 15% -10%, rgba(111, 227, 161, 0.09), transparent 60%),
     var(--bg);
 }
 .pl-head {
@@ -962,8 +976,12 @@ onBeforeUnmount(() => {
   font-weight: 800;
   font-size: 20px;
   color: var(--accent-ink);
-  background: linear-gradient(135deg, #9fe4ff, #4fb9ee);
-  box-shadow: 0 8px 24px rgba(79, 185, 238, 0.28);
+  background: linear-gradient(135deg, #a9f0c4, #3fc97e);
+  box-shadow: 0 8px 24px rgba(63, 201, 126, 0.28);
+}
+.pl-logo .app-icon {
+  width: 24px;
+  height: 24px;
 }
 .pl-brand h1 {
   margin: 0;
@@ -1032,12 +1050,12 @@ onBeforeUnmount(() => {
 }
 .pl-card.active {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.1);
+  background: rgba(111, 227, 161, 0.1);
 }
 .pl-card.drop-target {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.16);
-  box-shadow: 0 0 0 2px rgba(124, 211, 255, 0.35);
+  background: rgba(111, 227, 161, 0.16);
+  box-shadow: 0 0 0 2px rgba(111, 227, 161, 0.35);
 }
 .pl-card-icon {
   width: 32px;
@@ -1048,8 +1066,12 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   color: var(--accent);
-  background: rgba(124, 211, 255, 0.1);
+  background: rgba(111, 227, 161, 0.1);
   font-size: 15px;
+}
+.pl-card-icon .app-icon {
+  width: 18px;
+  height: 18px;
 }
 .pl-card-info {
   flex: 1;
@@ -1186,7 +1208,7 @@ onBeforeUnmount(() => {
 .pl-tracks.os-drop {
   outline: 2px dashed var(--accent);
   outline-offset: -4px;
-  background: rgba(124, 211, 255, 0.04);
+  background: rgba(111, 227, 161, 0.04);
 }
 .pl-track-list {
   display: flex;
@@ -1214,7 +1236,7 @@ onBeforeUnmount(() => {
   height: 3px;
   border-radius: 3px;
   background: var(--accent);
-  box-shadow: 0 0 10px rgba(124, 211, 255, 0.8);
+  box-shadow: 0 0 10px rgba(111, 227, 161, 0.8);
   z-index: 5;
   pointer-events: none;
 }
@@ -1241,8 +1263,8 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.07);
 }
 .pl-track.active {
-  border-color: rgba(124, 211, 255, 0.5);
-  background: rgba(124, 211, 255, 0.09);
+  border-color: rgba(111, 227, 161, 0.5);
+  background: rgba(111, 227, 161, 0.09);
 }
 .pl-track.playing .pl-track-title {
   color: var(--accent);

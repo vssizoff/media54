@@ -30,6 +30,7 @@ import {
   waveformKey
 } from '../state'
 import type { Collection, ImportProgress, LoadResult, Track } from '../types'
+import Icon from '../components/Icon.vue'
 import TrackCard from '../components/TrackCard.vue'
 import ImportDialog from '../components/ImportDialog.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
@@ -45,6 +46,19 @@ import imageIcon from '../assets/image.svg'
 import presentationIcon from '../assets/presentation.svg'
 import otherIcon from '../assets/other.svg'
 import addIcon from '../assets/add.svg'
+import labelIcon from '../assets/label.svg'
+import playIcon from '../assets/play.svg'
+import pauseIcon from '../assets/pause.svg'
+import blockIcon from '../assets/block.svg'
+import unblockIcon from '../assets/unblock.svg'
+import pauseBlockIcon from '../assets/pause-block.svg'
+import fadeInIcon from '../assets/fadeIn.svg'
+import fadeOutIcon from '../assets/fadeOut.svg'
+import fadeOutBlockIcon from '../assets/fadeOutBlock.svg'
+import prevIcon from '../assets/prev.svg'
+import nextIcon from '../assets/next.svg'
+import limiterIcon from '../assets/limiter.svg'
+import monitorIcon from '../assets/monitor.svg'
 
 const props = defineProps<{
   collectionId: string
@@ -1007,10 +1021,10 @@ onBeforeUnmount(() => {
             Снять выделение
           </button>
           <button class="btn small" :disabled="importBusy" @click="pickFiles(0)">
-            <img class="btn-icon" :src="addIcon" alt="" /> Добавить файлы
+            <Icon class="btn-icon" :src="addIcon" /> Добавить файлы
           </button>
           <button class="btn small" :disabled="importBusy" @click="addLabelAt(0)">
-            Добавить метку
+            <Icon class="btn-icon" :src="labelIcon" /> Добавить метку
           </button>
         </div>
       </header>
@@ -1034,7 +1048,9 @@ onBeforeUnmount(() => {
             <p class="muted">
               Нажмите «Добавить файлы» или перетащите аудио, видео, изображения и PDF прямо в окно.
             </p>
-            <button class="btn primary" @click="pickFiles(0)">+ Добавить файлы</button>
+            <button class="btn primary" @click="pickFiles(0)">
+              <Icon class="btn-icon" :src="addIcon" /> Добавить файлы
+            </button>
           </div>
 
           <TransitionGroup v-else name="track-list" tag="div" class="track-list">
@@ -1101,7 +1117,7 @@ onBeforeUnmount(() => {
                   alt=""
                 />
                 <img v-else-if="stage.thumbPath" :src="assetUrl(stage.thumbPath)" alt="" />
-                <img v-else :src="stageIcon" class="stage-fallback-icon" alt="" />
+                <Icon v-else :src="stageIcon" class="stage-fallback-icon" />
               </template>
               <div v-else class="stage-empty">
                 <span class="muted">Сцена пуста</span>
@@ -1119,48 +1135,57 @@ onBeforeUnmount(() => {
               </p>
               <div v-if="isPresentationActive" class="presentation-nav">
                 <button
-                  class="btn small"
+                  class="btn small icon"
                   :disabled="stagePage <= 1"
+                  data-tip="Предыдущая страница"
+                  aria-label="Предыдущая страница"
                   @click="setPage(stagePage - 1)"
                 >
-                  ◀
+                  <Icon :src="prevIcon" />
                 </button>
                 <span class="page-indicator">{{ stagePage }} / {{ pagesCount }}</span>
                 <button
-                  class="btn small"
+                  class="btn small icon"
                   :disabled="stagePage >= pagesCount"
+                  data-tip="Следующая страница"
+                  aria-label="Следующая страница"
                   @click="setPage(stagePage + 1)"
                 >
-                  ▶
+                  <Icon :src="nextIcon" />
                 </button>
               </div>
             </template>
             <div class="stage-controls">
               <button
-                class="btn small"
+                class="btn small icon"
                 :disabled="!activePlayerHere"
                 :class="{ primary: activePlayerHere && (!player.playing || stage.blocked) }"
-                :title="activePlayerHere && player.playing && !stage.blocked ? 'Пауза' : 'Продолжить'"
+                :data-tip="activePlayerHere && player.playing && !stage.blocked ? 'Пауза' : 'Продолжить'"
+                :aria-label="activePlayerHere && (!player.playing || stage.blocked) ? 'Продолжить' : 'Пауза'"
                 @click="togglePause"
               >
-                {{ activePlayerHere && (!player.playing || stage.blocked) ? 'Продолжить' : 'Пауза' }}
+                <Icon
+                  :src="activePlayerHere && (!player.playing || stage.blocked) ? playIcon : pauseIcon"
+                />
               </button>
               <button
-                class="btn small danger"
+                class="btn small icon danger"
                 :class="{ primary: activeHere && stage.blocked }"
                 :disabled="!activeHere"
-                :title="stage.blocked ? 'Вернуть сцену на проекторы' : 'Затемнить/закрыть сцену на проекторах'"
+                :data-tip="stage.blocked ? 'Показать (вернуть сцену)' : 'Заглушить (затемнить сцену)'"
+                :aria-label="stage.blocked ? 'Показать' : 'Заглушить'"
                 @click="toggleBlocked"
               >
-                {{ stage.blocked ? 'Показать' : 'Заглушить' }}
+                <Icon :src="stage.blocked ? unblockIcon : blockIcon" />
               </button>
               <button
-                class="btn small"
+                class="btn small icon"
                 :disabled="!activeHere"
-                title="Поставить на паузу и заглушить сцену"
+                data-tip="Пауза + заглушить"
+                aria-label="Пауза + заглушить"
                 @click="pauseAndBlock"
               >
-                Пауза + заглушить
+                <Icon :src="pauseBlockIcon" />
               </button>
             </div>
           </section>
@@ -1176,10 +1201,9 @@ onBeforeUnmount(() => {
                 :title="`Показать трек «${entry.item.title}» в списке`"
                 @click="focusTrack(entry.item.id)"
               >
-                <img
+                <Icon
                   class="active-track-icon"
                   :src="entry.item.type === 'video' ? videoIcon : audioIcon"
-                  alt=""
                 />
                 <span class="active-track-title">{{ entry.item.title }}</span>
                 <span v-if="entry.onStage" class="active-track-badge">сцена</span>
@@ -1205,6 +1229,7 @@ onBeforeUnmount(() => {
                 :title="`${m.width}×${m.height} @ ${m.x},${m.y}`"
                 @click="openProjector(m.index)"
               >
+                <Icon :src="monitorIcon" class="display-icon" />
                 <span class="display-name">{{ m.label }}</span>
                 <span class="display-res">{{ m.width }}×{{ m.height }}</span>
               </button>
@@ -1235,41 +1260,41 @@ onBeforeUnmount(() => {
               <button
                 class="limiter-badge"
                 :class="{ off: collection.limiter === false }"
-                :title="
+                :data-tip="
                   collection.limiter === false
                     ? 'Включить soft-limiter alimiter'
                     : 'Выключить soft-limiter alimiter'
                 "
+                :aria-label="collection.limiter === false ? 'Limiter выключен' : 'Limiter включён'"
                 @click="onToggleLimiter"
               >
-                limiter {{ collection.limiter === false ? 'off' : 'on' }}
+                <Icon :src="limiterIcon" />
               </button>
             </div>
             <div class="fade-row">
               <button
-                class="btn small ghost"
-                :title="
-                  stage.blocked
-                    ? 'Показать и плавно появиться'
-                    : 'Плавно появиться'
-                "
+                class="btn small ghost icon"
+                :data-tip="stage.blocked ? 'Показать и плавно появиться' : 'Плавно появиться'"
+                aria-label="Fade in"
                 @click="onFade('in')"
               >
-                Fade in
+                <Icon :src="fadeInIcon" />
               </button>
               <button
-                class="btn small ghost"
-                title="Плавно погасить и поставить на паузу"
+                class="btn small ghost icon"
+                data-tip="Плавно погасить и поставить на паузу"
+                aria-label="Fade out"
                 @click="onFade('out')"
               >
-                Fade out
+                <Icon :src="fadeOutIcon" />
               </button>
               <button
-                class="btn small ghost"
-                title="Плавно погасить, поставить на паузу и заглушить сцену"
+                class="btn small ghost icon"
+                data-tip="Плавно погасить, поставить на паузу и заглушить сцену"
+                aria-label="Fade out (пауза + заглушить)"
                 @click="onFadeOutPauseBlock"
               >
-                Fade out (пауза + заглушить)
+                <Icon :src="fadeOutBlockIcon" />
               </button>
             </div>
             <p class="muted small-note">
@@ -1474,7 +1499,7 @@ onBeforeUnmount(() => {
 }
 .tracks-empty.drop-target {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.06);
+  background: rgba(111, 227, 161, 0.06);
 }
 .track-list {
   position: relative;
@@ -1495,7 +1520,7 @@ onBeforeUnmount(() => {
   height: 3px;
   border-radius: 3px;
   background: var(--accent);
-  box-shadow: 0 0 10px rgba(124, 211, 255, 0.8);
+  box-shadow: 0 0 10px rgba(111, 227, 161, 0.8);
   z-index: 5;
   pointer-events: none;
 }
@@ -1552,7 +1577,7 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 .stage-preview.active {
-  border-color: rgba(124, 211, 255, 0.5);
+  border-color: rgba(111, 227, 161, 0.5);
 }
 .stage-preview img {
   width: 100%;
@@ -1645,11 +1670,11 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.08);
 }
 .active-track-btn.playing {
-  border-color: rgba(124, 211, 255, 0.35);
+  border-color: rgba(111, 227, 161, 0.35);
 }
 .active-track-btn.onstage {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.1);
+  background: rgba(111, 227, 161, 0.1);
 }
 .active-track-icon {
   width: 13px;
@@ -1673,7 +1698,7 @@ onBeforeUnmount(() => {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--accent);
-  border: 1px solid rgba(124, 211, 255, 0.4);
+  border: 1px solid rgba(111, 227, 161, 0.4);
   border-radius: 999px;
   padding: 1px 5px;
 }
@@ -1691,7 +1716,7 @@ onBeforeUnmount(() => {
 .display-btn {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   padding: 7px 10px;
   border-radius: 8px;
@@ -1707,10 +1732,18 @@ onBeforeUnmount(() => {
 }
 .display-btn.active {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.12);
+  background: rgba(111, 227, 161, 0.12);
   color: var(--accent);
 }
+.display-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0.75;
+}
 .display-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1731,16 +1764,23 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .limiter-badge {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
   color: var(--ok);
   border: 1px solid rgba(124, 227, 167, 0.35);
   border-radius: 999px;
-  padding: 2px 7px;
+  padding: 0;
   background: transparent;
   cursor: pointer;
   font-family: inherit;
+}
+.limiter-badge .app-icon {
+  width: 18px;
+  height: 18px;
 }
 .limiter-badge:hover {
   background: rgba(124, 227, 167, 0.12);
@@ -1766,7 +1806,7 @@ onBeforeUnmount(() => {
   max-width: 420px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: #1b2537;
+  background: #17251d;
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow);
   font-size: 13px;

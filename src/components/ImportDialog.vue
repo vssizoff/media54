@@ -157,7 +157,7 @@ watch(
 }
 .radio-card.active {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.08);
+  background: rgba(111, 227, 161, 0.08);
 }
 .radio-card.disabled {
   opacity: 0.5;

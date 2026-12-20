@@ -6,17 +6,17 @@
  * компонентов лежат в их <style scoped>-блоках.
  * ------------------------------------------------------------------------- */
 :root {
-  --bg: #0c1018;
-  --bg-elevated: #121824;
-  --panel: #151c2a;
-  --panel-soft: #101622;
+  --bg: #0a120e;
+  --bg-elevated: #0f1a15;
+  --panel: #13211a;
+  --panel-soft: #0d1712;
   --border: rgba(255, 255, 255, 0.09);
   --border-strong: rgba(255, 255, 255, 0.16);
-  --text: #eef2f8;
-  --muted: #8f9bb0;
-  --accent: #7cd3ff;
-  --accent-strong: #4fb9ee;
-  --accent-ink: #06121c;
+  --text: #edf7f0;
+  --muted: #93a99c;
+  --accent: #6fe3a1;
+  --accent-strong: #3fc97e;
+  --accent-ink: #04150c;
   --danger: #ff7b7b;
   --warn: #ffc46b;
   --ok: #7ce3a7;
@@ -78,7 +78,7 @@ select {
 input:focus,
 select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(124, 211, 255, 0.18);
+  box-shadow: 0 0 0 2px rgba(111, 227, 161, 0.18);
 }
 
 input[type='checkbox'] {
@@ -124,8 +124,8 @@ input[type='checkbox'] {
   font-weight: 600;
 }
 .btn.primary:hover:not(:disabled) {
-  background: #99dfff;
-  border-color: #99dfff;
+  background: #a6efc2;
+  border-color: #a6efc2;
 }
 .btn.danger {
   border-color: rgba(255, 123, 123, 0.45);
@@ -147,12 +147,85 @@ input[type='checkbox'] {
   font-size: 12px;
 }
 .btn.icon {
-  padding: 5px 7px;
+  padding: 0;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  gap: 0;
+  line-height: 0;
+  align-items: center;
+  justify-content: center;
+}
+.btn.small.icon {
+  width: 32px;
+  height: 32px;
 }
 .btn-icon {
   width: 14px;
   height: 14px;
   object-fit: contain;
+}
+.btn .app-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.icon-btn .app-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+}
+
+/* --------------------------- Popover-подсказки --------------------------- */
+.app-tooltip {
+  position: fixed;
+  z-index: 10000;
+  max-width: 280px;
+  width: max-content;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: center;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+.app-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.app-tooltip::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: var(--tip-arrow-x, 50%);
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: var(--bg-elevated);
+}
+.app-tooltip.below::after {
+  top: auto;
+  bottom: 100%;
+  border-top-color: transparent;
+  border-bottom-color: var(--bg-elevated);
+}
+.rot-down {
+  transform: rotate(90deg);
+}
+.rot-up {
+  transform: rotate(-90deg);
+}
+.rot-180 {
+  transform: rotate(180deg);
 }
 
 /* ------------------------------- Модалки --------------------------------- */
@@ -164,7 +237,7 @@ input[type='checkbox'] {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(4, 8, 14, 0.68);
+  background: rgba(3, 10, 6, 0.68);
   backdrop-filter: blur(3px);
   animation: fade-in 0.12s ease-out;
 }
@@ -210,14 +283,15 @@ input[type='checkbox'] {
   border: 1px solid transparent;
   background: transparent;
   color: inherit;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   font-size: 15px;
+  line-height: 0;
   flex: none;
 }
 .icon-btn:hover {
@@ -249,7 +323,7 @@ body.drop-active::after {
   font-size: 14px;
   font-weight: 600;
   color: var(--accent);
-  background: rgba(12, 16, 24, 0.94);
+  background: rgba(10, 18, 14, 0.94);
   border: 2px dashed var(--accent);
   border-radius: 14px;
   box-shadow: var(--shadow);
@@ -301,7 +375,7 @@ body.drop-active::after {
   z-index: 3000;
   min-width: 210px;
   padding: 5px;
-  background: #1a2232;
+  background: #16241c;
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   box-shadow: var(--shadow);
@@ -325,7 +399,7 @@ body.drop-active::after {
   cursor: pointer;
 }
 .context-menu button:hover:not(:disabled) {
-  background: rgba(124, 211, 255, 0.14);
+  background: rgba(111, 227, 161, 0.14);
 }
 .context-menu button.danger {
   color: #ff9c9c;

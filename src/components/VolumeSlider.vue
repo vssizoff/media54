@@ -52,20 +52,26 @@ function onInput(event: Event) {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  flex: 1 1 220px;
+  min-width: 190px;
+  max-width: 100%;
 }
 .volume-label {
+  flex: none;
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
 }
 input[type='range'] {
   accent-color: var(--accent);
-  width: 110px;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 130px;
   height: 18px;
   cursor: pointer;
 }
 .volume-value {
+  flex: none;
   font-variant-numeric: tabular-nums;
   font-size: 12px;
   color: var(--muted);

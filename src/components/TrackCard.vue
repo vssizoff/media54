@@ -17,6 +17,7 @@ import {
   waveformCache,
   waveformKey
 } from '../state'
+import Icon from './Icon.vue'
 import WaveformSeek from './WaveformSeek.vue'
 import VolumeSlider from './VolumeSlider.vue'
 import PdfPageThumb from './PdfPageThumb.vue'
@@ -26,16 +27,24 @@ import videoIcon from '../assets/video.svg'
 import imageIcon from '../assets/image.svg'
 import presentationIcon from '../assets/presentation.svg'
 import otherIcon from '../assets/other.svg'
-import textIcon from '../assets/text.svg'
+import textIcon from '../assets/label.svg'
 import dragIcon from '../assets/drag.svg'
 import playIcon from '../assets/play.svg'
 import pauseIcon from '../assets/pause.svg'
 import showIcon from '../assets/show.svg'
 import stopIcon from '../assets/stop.svg'
 import fadeInIcon from '../assets/fadeIn.svg'
-import fadeOutIcon from '../assets/fadeOutPause.svg'
+import fadeOutIcon from '../assets/fadeOut.svg'
+import fadeOutBlockIcon from '../assets/fadeOutBlock.svg'
+import prevIcon from '../assets/prev.svg'
+import nextIcon from '../assets/next.svg'
 import pagesIcon from '../assets/pages.svg'
 import removeIcon from '../assets/remove.svg'
+import renameIcon from '../assets/rename.svg'
+import blockIcon from '../assets/block.svg'
+import unblockIcon from '../assets/unblock.svg'
+import pauseBlockIcon from '../assets/pause-block.svg'
+import monitorIcon from '../assets/monitor.svg'
 
 const props = defineProps<{
   item: Track
@@ -263,10 +272,6 @@ async function fadeOutPauseBlock() {
   }
 }
 
-async function closeStage() {
-  if (active.value) await api.stageClose(props.collectionId)
-}
-
 async function onSeek(sec: number) {
   try {
     if (playerActive.value) {
@@ -353,9 +358,10 @@ function onHeaderClick(e: MouseEvent) {
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
   >
     <header class="track-header" @click="onHeaderClick" @dblclick="!isLabel && emit('toggle-expand')">
-      <div v-if="!isLabel" class="drag-handle no-select" title="Перетащить">
-        <img
+      <div v-if="!isLabel" class="drag-handle no-select" data-tip="Перетащить">
+        <Icon
           :src="dragIcon"
+          class="drag-icon"
           draggable="true"
           @dragstart.stop="emit('dragstart', $event)"
           @dragend.stop="emit('dragend')"
@@ -373,7 +379,7 @@ function onHeaderClick(e: MouseEvent) {
 
       <div class="track-thumb no-select" @click.stop="!isLabel && emit('toggle-expand')">
         <img v-if="thumbUrl" :src="thumbUrl" alt="" draggable="false" />
-        <img v-else :src="icon" class="type-icon" alt="" />
+        <Icon v-else :src="icon" class="type-icon" />
       </div>
 
       <div class="track-title-wrap">
@@ -401,39 +407,48 @@ function onHeaderClick(e: MouseEvent) {
         <button
           v-if="!isLabel"
           class="icon-btn subtle"
-          title="Переименовать"
+          data-tip="Переименовать"
+          aria-label="Переименовать"
           @click.stop="startEdit"
         >
-          ✎
+          <Icon :src="renameIcon" />
         </button>
         <button
           v-if="item.type === 'audio' || item.type === 'video'"
           class="icon-btn"
           :class="{ accent: playing || active }"
-          :title="playing ? 'Пауза' : 'Воспроизвести'"
+          :data-tip="playing ? 'Пауза' : 'Воспроизвести'"
+          :aria-label="playing ? 'Пауза' : 'Воспроизвести'"
           @click.stop="togglePlay"
         >
-          <img :src="playing ? pauseIcon : playIcon" alt="" />
+          <Icon :src="playing ? pauseIcon : playIcon" />
         </button>
         <button
           v-else-if="item.type === 'image' || item.type === 'presentation'"
           class="icon-btn"
           :class="{ accent: active }"
-          :title="active ? 'Закрыть с проектора' : 'Показать на проекторе'"
+          :data-tip="active ? 'Закрыть с проектора' : 'Показать на проекторе'"
+          :aria-label="active ? 'Закрыть с проектора' : 'Показать на проекторе'"
           @click.stop="togglePlay"
         >
-          <img :src="active ? stopIcon : showIcon" alt="" />
+          <Icon :src="active ? stopIcon : showIcon" />
         </button>
         <button
           v-if="!isLabel"
           class="icon-btn subtle"
-          :title="expanded ? 'Свернуть' : 'Развернуть'"
+          :data-tip="expanded ? 'Свернуть' : 'Развернуть'"
+          :aria-label="expanded ? 'Свернуть' : 'Развернуть'"
           @click.stop="emit('toggle-expand')"
         >
-          {{ expanded ? '▴' : '▾' }}
+          <Icon :src="playIcon" :class="expanded ? 'rot-up' : 'rot-down'" />
         </button>
-        <button class="icon-btn subtle danger" title="Удалить" @click.stop="emit('delete')">
-          <img :src="removeIcon" alt="" />
+        <button
+          class="icon-btn subtle danger"
+          data-tip="Удалить"
+          aria-label="Удалить"
+          @click.stop="emit('delete')"
+        >
+          <Icon :src="removeIcon" />
         </button>
       </div>
     </header>
@@ -455,9 +470,9 @@ function onHeaderClick(e: MouseEvent) {
         </div>
         <div class="controls-row">
           <button
-            class="btn small"
+            class="btn small icon"
             :class="{ primary: playerActive && !playing }"
-            :title="
+            :data-tip="
               playerActive
                 ? active && blocked
                   ? 'Снять заглушение и продолжить'
@@ -466,47 +481,62 @@ function onHeaderClick(e: MouseEvent) {
                     : 'Продолжить'
                 : 'Запустить трек (несколько треков могут играть одновременно)'
             "
+            :aria-label="playing ? 'Пауза' : playerActive ? 'Продолжить' : 'Играть'"
             @click="togglePlay"
           >
-            {{ playing ? 'Пауза' : playerActive ? 'Продолжить' : 'Играть' }}
+            <Icon :src="playing ? pauseIcon : playIcon" />
           </button>
           <button
-            class="btn small danger"
+            class="btn small icon danger"
             :class="{ primary: blocked }"
             :disabled="!active"
-            :title="blocked ? 'Вернуть сцену на проекторы' : 'Затемнить/закрыть сцену на проекторах'"
+            :data-tip="blocked ? 'Показать (вернуть сцену)' : 'Заглушить (затемнить сцену)'"
+            :aria-label="blocked ? 'Показать' : 'Заглушить'"
             @click="toggleBlocked"
           >
-            {{ blocked ? 'Показать' : 'Заглушить' }}
+            <Icon :src="blocked ? unblockIcon : blockIcon" />
           </button>
           <button
-            class="btn small"
+            class="btn small icon"
             :disabled="!active"
-            title="Поставить на паузу и заглушить сцену"
+            data-tip="Пауза + заглушить"
+            aria-label="Пауза + заглушить"
             @click="pauseAndBlock"
           >
-            Пауза + заглушить
+            <Icon :src="pauseBlockIcon" />
           </button>
           <button
             v-if="item.type === 'video' && playerActive && !active"
-            class="btn small ghost"
-            title="Вывести этот видео-трек на проектор (звук остальных треков продолжится)"
+            class="btn small ghost icon"
+            data-tip="На проектор (звук остальных треков продолжится)"
+            aria-label="На проектор"
             @click="showOnProjector"
           >
-            На проектор
-          </button>
-          <button class="btn small ghost" :title="fadeInTitle" @click="fade('in')">
-            <img class="btn-icon" :src="fadeInIcon" alt="" /> Fade in
-          </button>
-          <button class="btn small ghost" :title="fadeOutTitle" @click="fade('out')">
-            <img class="btn-icon" :src="fadeOutIcon" alt="" /> Fade out
+            <Icon :src="monitorIcon" />
           </button>
           <button
-            class="btn small ghost"
-            title="Плавно погасить, поставить на паузу и заглушить сцену"
+            class="btn small ghost icon"
+            :data-tip="fadeInTitle"
+            aria-label="Fade in"
+            @click="fade('in')"
+          >
+            <Icon :src="fadeInIcon" />
+          </button>
+          <button
+            class="btn small ghost icon"
+            :data-tip="fadeOutTitle"
+            aria-label="Fade out"
+            @click="fade('out')"
+          >
+            <Icon :src="fadeOutIcon" />
+          </button>
+          <button
+            class="btn small ghost icon"
+            data-tip="Fade out (пауза + заглушить)"
+            aria-label="Fade out (пауза + заглушить)"
             @click="fadeOutPauseBlock"
           >
-            <img class="btn-icon" :src="fadeOutIcon" alt="" /> Fade out (пауза + заглушить)
+            <Icon :src="fadeOutBlockIcon" />
           </button>
           <VolumeSlider
             :modelValue="item.volume ?? 1"
@@ -519,17 +549,37 @@ function onHeaderClick(e: MouseEvent) {
 
       <template v-else-if="item.type === 'image'">
         <div class="preview-actions">
-          <button class="btn small primary" @click="togglePlay">
-            {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
+          <button
+            class="btn small primary icon"
+            :data-tip="active ? 'Скрыть с проектора' : 'Показать на проекторе'"
+            :aria-label="active ? 'Скрыть с проектора' : 'Показать на проекторе'"
+            @click="togglePlay"
+          >
+            <Icon :src="active ? stopIcon : showIcon" />
           </button>
-          <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
         </div>
       </template>
 
       <template v-else-if="item.type === 'presentation'">
         <div class="preview-actions">
           <div class="pdf-controls">
-            <button class="btn small" :disabled="displayPage <= 1" @click="setPage(displayPage - 1)">◀</button>
+            <button
+              class="btn small primary icon"
+              :data-tip="active ? 'Скрыть с проектора' : 'Показать на проекторе'"
+              :aria-label="active ? 'Скрыть с проектора' : 'Показать на проекторе'"
+              @click="togglePlay"
+            >
+              <Icon :src="active ? stopIcon : showIcon" />
+            </button>
+            <button
+              class="btn small icon"
+              :disabled="displayPage <= 1"
+              data-tip="Предыдущая страница"
+              aria-label="Предыдущая страница"
+              @click="setPage(displayPage - 1)"
+            >
+              <Icon :src="prevIcon" />
+            </button>
             <input
               class="page-input"
               type="number"
@@ -539,15 +589,24 @@ function onHeaderClick(e: MouseEvent) {
               @change="e => setPage(Number((e.target as HTMLInputElement).value))"
             />
             <span class="muted">/ {{ pagesCount }}</span>
-            <button class="btn small" :disabled="displayPage >= pagesCount" @click="setPage(displayPage + 1)">▶</button>
-            <button class="btn small ghost" title="Все страницы" @click="openPages">
-              <img class="btn-icon" :src="pagesIcon" alt="" /> Страницы
+            <button
+              class="btn small icon"
+              :disabled="displayPage >= pagesCount"
+              data-tip="Следующая страница"
+              aria-label="Следующая страница"
+              @click="setPage(displayPage + 1)"
+            >
+              <Icon :src="nextIcon" />
+            </button>
+            <button
+              class="btn small ghost icon"
+              data-tip="Все страницы"
+              aria-label="Все страницы"
+              @click="openPages"
+            >
+              <Icon :src="pagesIcon" />
             </button>
           </div>
-          <button class="btn small primary" @click="togglePlay">
-            {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
-          </button>
-          <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
         </div>
         <Teleport to="body">
           <div v-if="pagesOpen" class="modal-backdrop" @click.self="pagesOpen = false">
@@ -589,12 +648,12 @@ function onHeaderClick(e: MouseEvent) {
   transition: border-color 0.15s, background 0.15s;
 }
 .track-card.selected {
-  border-color: rgba(124, 211, 255, 0.65);
-  background: rgba(124, 211, 255, 0.07);
+  border-color: rgba(111, 227, 161, 0.65);
+  background: rgba(111, 227, 161, 0.07);
 }
 .track-card.active {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px rgba(124, 211, 255, 0.35);
+  box-shadow: 0 0 0 1px rgba(111, 227, 161, 0.35);
 }
 .track-card.missing {
   border-color: rgba(255, 120, 120, 0.45);
@@ -604,16 +663,16 @@ function onHeaderClick(e: MouseEvent) {
 }
 .track-card.highlighted {
   border-color: var(--accent);
-  background: rgba(124, 211, 255, 0.16);
-  box-shadow: 0 0 0 2px rgba(124, 211, 255, 0.45), 0 0 22px rgba(124, 211, 255, 0.22);
+  background: rgba(111, 227, 161, 0.16);
+  box-shadow: 0 0 0 2px rgba(111, 227, 161, 0.45), 0 0 22px rgba(111, 227, 161, 0.22);
   animation: track-highlight 0.8s ease-out;
 }
 @keyframes track-highlight {
   0% {
-    box-shadow: 0 0 0 5px rgba(124, 211, 255, 0.65), 0 0 30px rgba(124, 211, 255, 0.45);
+    box-shadow: 0 0 0 5px rgba(111, 227, 161, 0.65), 0 0 30px rgba(111, 227, 161, 0.45);
   }
   100% {
-    box-shadow: 0 0 0 2px rgba(124, 211, 255, 0.45), 0 0 22px rgba(124, 211, 255, 0.22);
+    box-shadow: 0 0 0 2px rgba(111, 227, 161, 0.45), 0 0 22px rgba(111, 227, 161, 0.22);
   }
 }
 .track-card.is-label {
@@ -635,7 +694,7 @@ function onHeaderClick(e: MouseEvent) {
   cursor: grab;
   opacity: 0.55;
 }
-.drag-handle img {
+.drag-handle .app-icon {
   width: 14px;
   height: 14px;
 }
@@ -708,8 +767,8 @@ function onHeaderClick(e: MouseEvent) {
   border: 1px solid transparent;
   background: transparent;
   color: inherit;
-  width: 30px;
-  height: 30px;
+  width: 34px;
+  height: 34px;
   border-radius: 7px;
   display: inline-flex;
   align-items: center;
@@ -717,9 +776,9 @@ function onHeaderClick(e: MouseEvent) {
   cursor: pointer;
   font-size: 15px;
 }
-.icon-btn img {
-  width: 15px;
-  height: 15px;
+.icon-btn .app-icon {
+  width: 18px;
+  height: 18px;
 }
 .icon-btn.subtle {
   opacity: 0.65;
@@ -729,7 +788,7 @@ function onHeaderClick(e: MouseEvent) {
   opacity: 1;
 }
 .icon-btn.accent {
-  background: rgba(124, 211, 255, 0.16);
+  background: rgba(111, 227, 161, 0.16);
   color: var(--accent);
 }
 .icon-btn.danger:hover {
@@ -771,6 +830,15 @@ function onHeaderClick(e: MouseEvent) {
   height: 13px;
   vertical-align: -2px;
 }
+.rot-down {
+  transform: rotate(90deg);
+}
+.rot-up {
+  transform: rotate(-90deg);
+}
+.rot-180 {
+  transform: rotate(180deg);
+}
 .time-badge {
   font-size: 12px;
   color: var(--muted);
@@ -778,19 +846,27 @@ function onHeaderClick(e: MouseEvent) {
 }
 .preview-actions {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: wrap;
   gap: 8px;
-  align-items: flex-start;
+  align-items: center;
 }
 .pdf-controls {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .page-input {
   width: 64px;
   text-align: center;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.page-input::-webkit-outer-spin-button,
+.page-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 .pages-modal {
   width: min(1000px, 92vw);
