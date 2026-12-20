@@ -20,6 +20,7 @@ import videoIcon from '../assets/video.svg'
 import imageIcon from '../assets/image.svg'
 import presentationIcon from '../assets/presentation.svg'
 import otherIcon from '../assets/other.svg'
+import closeIcon from '../assets/close.svg'
 
 const pdfPreview = ref('')
 const pinned = ref(true)
@@ -161,7 +162,9 @@ async function hidePreview() {
       >
         📌
       </button>
-      <button class="preview-hide" title="Скрыть окно Preview" @click="hidePreview">✕</button>
+      <button class="preview-hide" title="Скрыть окно Preview" aria-label="Скрыть окно Preview" @click="hidePreview">
+        <Icon :src="closeIcon" />
+      </button>
     </footer>
     <div v-if="playerActiveHere" class="preview-progress">
       <div class="preview-progress-fill" :style="{ width: (progress * 100).toFixed(1) + '%' }"></div>
@@ -264,6 +267,10 @@ async function hidePreview() {
 .preview-hide:hover {
   background: rgba(255, 255, 255, 0.12);
   color: var(--text);
+}
+.preview-hide .app-icon {
+  width: 13px;
+  height: 13px;
 }
 .preview-pin {
   font-size: 9px;

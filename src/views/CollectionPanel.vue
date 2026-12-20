@@ -59,6 +59,7 @@ import prevIcon from '../assets/prev.svg'
 import nextIcon from '../assets/next.svg'
 import limiterIcon from '../assets/limiter.svg'
 import monitorIcon from '../assets/monitor.svg'
+import closeIcon from '../assets/close.svg'
 
 const props = defineProps<{
   collectionId: string
@@ -1342,7 +1343,9 @@ onBeforeUnmount(() => {
         <div class="modal rename-modal">
           <header class="modal-head">
             <h2>Переименовать</h2>
-            <button class="icon-btn" @click="renameTarget = null">✕</button>
+            <button class="icon-btn" aria-label="Закрыть" @click="renameTarget = null">
+              <Icon :src="closeIcon" />
+            </button>
           </header>
           <div class="modal-body">
             <input

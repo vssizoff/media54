@@ -22,6 +22,8 @@ import Icon from '../components/Icon.vue'
 import collectionsIcon from '../assets/collections.svg'
 import playlistIcon from '../assets/playlist.svg'
 import addIcon from '../assets/add.svg'
+import newTabIcon from '../assets/newTab.svg'
+import closeIcon from '../assets/close.svg'
 
 interface Tab {
   id: string
@@ -338,12 +340,18 @@ onBeforeUnmount(() => {
           <button
             class="tab-btn"
             title="Открыть в отдельном окне"
+            aria-label="Открыть в отдельном окне"
             @click.stop="detachTab(tab.id)"
           >
-            ⧉
+            <Icon :src="newTabIcon" />
           </button>
-          <button class="tab-btn close" title="Закрыть вкладку" @click.stop="closeTab(tab.id)">
-            ✕
+          <button
+            class="tab-btn close"
+            title="Закрыть вкладку"
+            aria-label="Закрыть вкладку"
+            @click.stop="closeTab(tab.id)"
+          >
+            <Icon :src="closeIcon" />
           </button>
         </div>
       </div>
@@ -521,6 +529,10 @@ onBeforeUnmount(() => {
 .tab-btn:hover {
   background: rgba(255, 255, 255, 0.12);
   opacity: 1;
+}
+.tab-btn .app-icon {
+  width: 13px;
+  height: 13px;
 }
 .tab-btn.close:hover {
   background: rgba(255, 100, 100, 0.22);

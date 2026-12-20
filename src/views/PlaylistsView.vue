@@ -24,6 +24,7 @@ import playlistIcon from '../assets/playlist.svg'
 import renameIcon from '../assets/rename.svg'
 import removeIcon from '../assets/remove.svg'
 import nextIcon from '../assets/next.svg'
+import closeIcon from '../assets/close.svg'
 
 const playlists = ref<PlaylistSummary[]>([])
 const selectedId = ref<string | null>(null)
@@ -628,7 +629,9 @@ onBeforeUnmount(() => {
 
     <div v-if="error" class="error-banner">
       <span>{{ error }}</span>
-      <button class="icon-btn" @click="error = ''">✕</button>
+      <button class="icon-btn" aria-label="Закрыть" @click="error = ''">
+        <Icon :src="closeIcon" />
+      </button>
     </div>
 
     <main class="pl-body">
@@ -879,11 +882,12 @@ onBeforeUnmount(() => {
                     ↓
                   </button>
                   <button
-                    class="btn small ghost danger-icon"
-                    title="Убрать из плейлиста"
+                    class="btn small ghost icon danger-icon"
+                    data-tip="Убрать из плейлиста"
+                    aria-label="Убрать из плейлиста"
                     @click="removeTrack(track)"
                   >
-                    ✕
+                    <Icon :src="closeIcon" />
                   </button>
                 </div>
               </div>
@@ -908,7 +912,9 @@ onBeforeUnmount(() => {
             <h2>
               {{ titleModal.mode === 'create' ? 'Новый плейлист' : 'Переименовать плейлист' }}
             </h2>
-            <button class="icon-btn" @click="titleModal = null">✕</button>
+            <button class="icon-btn" aria-label="Закрыть" @click="titleModal = null">
+              <Icon :src="closeIcon" />
+            </button>
           </header>
           <div class="modal-body">
             <input

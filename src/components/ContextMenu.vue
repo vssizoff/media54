@@ -10,9 +10,11 @@
  * со scroll/overflow. Закрывается по клику мимо, Escape, прокрутке и resize.
  */
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import Icon from './Icon.vue'
 
 export interface ContextMenuItem {
   label: string
+  icon?: string
   action?: () => void
   danger?: boolean
   disabled?: boolean
@@ -93,7 +95,8 @@ onBeforeUnmount(() => {
           role="menuitem"
           @click="choose(item)"
         >
-          {{ item.label }}
+          <Icon v-if="item.icon" :src="item.icon" class="context-menu-icon" />
+          <span class="context-menu-label">{{ item.label }}</span>
         </button>
       </template>
     </div>

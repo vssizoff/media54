@@ -58,6 +58,7 @@ export interface CollectionSummary {
   title: string
   itemCount: number
   coverThumb?: string | null
+  coverThumbs?: string[]
   updatedAt: number
 }
 

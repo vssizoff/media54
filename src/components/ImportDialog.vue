@@ -5,6 +5,8 @@
 --> 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import Icon from './Icon.vue'
+import closeIcon from '../assets/close.svg'
 
 const props = defineProps<{
   paths: string[]
@@ -44,7 +46,9 @@ watch(
     <div class="modal import-modal" role="dialog" aria-modal="true">
       <header class="modal-head">
         <h2>Импорт файлов</h2>
-        <button class="icon-btn" :disabled="loading" @click="emit('cancel')">✕</button>
+        <button class="icon-btn" aria-label="Закрыть" :disabled="loading" @click="emit('cancel')">
+          <Icon :src="closeIcon" />
+        </button>
       </header>
       <div class="modal-body">
         <p class="muted">Выбрано файлов: {{ paths.length }}</p>

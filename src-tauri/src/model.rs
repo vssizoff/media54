@@ -130,6 +130,8 @@ pub struct CollectionSummary {
     pub title: String,
     pub item_count: usize,
     pub cover_thumb: Option<String>,
+    #[serde(default)]
+    pub cover_thumbs: Vec<String>,
     pub updated_at: u64,
 }
 

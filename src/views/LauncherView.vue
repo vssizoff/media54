@@ -17,10 +17,15 @@ import { api, assetUrl } from '../api'
 import type { ArchiveProgress, CollectionSummary } from '../types'
 import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 
 import addIcon from '../assets/add.svg'
 import renameIcon from '../assets/rename.svg'
 import removeIcon from '../assets/remove.svg'
+import exportIcon from '../assets/export.svg'
+import newTabIcon from '../assets/newTab.svg'
+import closeIcon from '../assets/close.svg'
+import playIcon from '../assets/play.svg'
 
 const emit = defineEmits<{
   (e: 'open', collectionId: string, newWindow?: boolean): void
@@ -40,11 +45,65 @@ const deleteTarget = ref<CollectionSummary | null>(null)
 /** Модалка экспорта архива с опцией включения reference-файлов. */
 const exportTarget = ref<CollectionSummary | null>(null)
 const includeReferenced = ref(false)
+/** Контекстное меню карточки коллекции (ПКМ). */
+const cardMenu = ref<{ x: number; y: number; col: CollectionSummary } | null>(null)
 
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase()
   if (!q) return collections.value
   return collections.value.filter(c => c.title.toLowerCase().includes(q))
+})
+
+/** До четырёх превью-миниатюр для мозаики на карточке коллекции. */
+function coverList(col: CollectionSummary): string[] {
+  const list = col.coverThumbs?.length
+    ? col.coverThumbs
+    : col.coverThumb
+      ? [col.coverThumb]
+      : []
+  return list.slice(0, 4)
+}
+
+function onCardClick(event: MouseEvent, id: string) {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, input, label')) return
+  emit('open', id)
+}
+
+function onCardKeydown(event: KeyboardEvent, id: string) {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, input, label')) return
+  event.preventDefault()
+  emit('open', id)
+}
+
+function openCardMenu(e: MouseEvent, col: CollectionSummary) {
+  cardMenu.value = { x: e.clientX, y: e.clientY, col }
+}
+
+const cardMenuItems = computed<ContextMenuItem[]>(() => {
+  const menu = cardMenu.value
+  if (!menu) return []
+  const col = menu.col
+  return [
+    { label: 'Открыть', icon: playIcon, action: () => emit('open', col.id) },
+    {
+      label: 'Открыть в отдельном окне',
+      icon: newTabIcon,
+      action: () => emit('open', col.id, true)
+    },
+    { separator: true, label: '' },
+    { label: 'Переименовать', icon: renameIcon, action: () => openRename(col) },
+    { label: 'Экспорт архива', icon: exportIcon, action: () => (exportTarget.value = col) },
+    { separator: true, label: '' },
+    {
+      label: 'Удалить коллекцию',
+      icon: removeIcon,
+      danger: true,
+      action: () => (deleteTarget.value = col)
+    }
+  ]
 })
 
 function formatDate(ms: number): string {
@@ -217,7 +276,9 @@ async function importArchive() {
 
     <div v-if="error" class="error-banner">
       <span>{{ error }}</span>
-      <button class="icon-btn" @click="error = ''">✕</button>
+      <button class="icon-btn" aria-label="Закрыть" @click="error = ''">
+        <Icon :src="closeIcon" />
+      </button>
     </div>
 
     <main class="launcher-body">
@@ -240,10 +301,26 @@ async function importArchive() {
           v-for="col in filtered"
           :key="col.id"
           class="collection-card"
-          @dblclick="emit('open', col.id)"
+          role="button"
+          tabindex="0"
+          @click="onCardClick($event, col.id)"
+          @keydown="onCardKeydown($event, col.id)"
+          @contextmenu.prevent.stop="openCardMenu($event, col)"
         >
-          <div class="card-cover" @click="emit('open', col.id)">
-            <img v-if="col.coverThumb" :src="assetUrl(col.coverThumb)" alt="" draggable="false" />
+          <div class="card-cover">
+            <div
+              v-if="coverList(col).length"
+              class="cover-collage"
+              :class="`count-${coverList(col).length}`"
+            >
+              <img
+                v-for="(thumb, i) in coverList(col)"
+                :key="i"
+                :src="assetUrl(thumb)"
+                alt=""
+                draggable="false"
+              />
+            </div>
             <span v-else class="cover-placeholder">M54</span>
           </div>
           <div class="card-info">
@@ -252,36 +329,6 @@ async function importArchive() {
               Треков: {{ col.itemCount }}
               <template v-if="col.updatedAt"> · {{ formatDate(col.updatedAt) }}</template>
             </p>
-          </div>
-          <div class="card-actions">
-            <button class="btn small primary" @click="emit('open', col.id)">Открыть</button>
-            <button
-              class="btn small ghost"
-              title="Открыть в отдельном окне"
-              @click="emit('open', col.id, true)"
-            >
-              Отдельно
-            </button>
-            <span class="spacer"></span>
-            <button
-              class="btn small ghost icon"
-              data-tip="Переименовать"
-              aria-label="Переименовать"
-              @click="openRename(col)"
-            >
-              <Icon :src="renameIcon" />
-            </button>
-            <button class="btn small ghost" title="Экспорт архива" @click="exportTarget = col">
-              ⇩
-            </button>
-            <button
-              class="btn small ghost icon danger-icon"
-              data-tip="Удалить коллекцию"
-              aria-label="Удалить коллекцию"
-              @click="deleteTarget = col"
-            >
-              <Icon :src="removeIcon" />
-            </button>
           </div>
         </article>
       </div>
@@ -293,7 +340,9 @@ async function importArchive() {
         <div class="modal title-modal">
           <header class="modal-head">
             <h2>{{ titleModal.mode === 'create' ? 'Новая коллекция' : 'Переименовать коллекцию' }}</h2>
-            <button class="icon-btn" @click="titleModal = null">✕</button>
+            <button class="icon-btn" aria-label="Закрыть" @click="titleModal = null">
+              <Icon :src="closeIcon" />
+            </button>
           </header>
           <div class="modal-body">
             <input
@@ -318,7 +367,9 @@ async function importArchive() {
         <div class="modal title-modal">
           <header class="modal-head">
             <h2>Экспорт «{{ exportTarget.title }}»</h2>
-            <button class="icon-btn" @click="exportTarget = null">✕</button>
+            <button class="icon-btn" aria-label="Закрыть" @click="exportTarget = null">
+              <Icon :src="closeIcon" />
+            </button>
           </header>
           <div class="modal-body">
             <p class="muted">
@@ -341,6 +392,14 @@ async function importArchive() {
         </div>
       </div>
     </Teleport>
+
+    <ContextMenu
+      v-if="cardMenu"
+      :x="cardMenu.x"
+      :y="cardMenu.y"
+      :items="cardMenuItems"
+      @close="cardMenu = null"
+    />
 
     <ConfirmDialog
       :open="!!deleteTarget"
@@ -456,7 +515,7 @@ async function importArchive() {
 }
 .collection-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 16px;
 }
 .collection-card {
@@ -466,7 +525,12 @@ async function importArchive() {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  cursor: pointer;
   transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+}
+.collection-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .collection-card:hover {
   border-color: rgba(111, 227, 161, 0.45);
@@ -479,13 +543,38 @@ async function importArchive() {
   display: flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
   overflow: hidden;
 }
 .card-cover img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  min-width: 0;
+  min-height: 0;
+}
+.cover-collage {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  gap: 2px;
+  background: #08100b;
+}
+.cover-collage.count-1 {
+  grid-template-columns: 1fr;
+}
+.cover-collage.count-2 {
+  grid-template-columns: 1fr 1fr;
+}
+.cover-collage.count-3 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+.cover-collage.count-3 img:first-child {
+  grid-row: 1 / span 2;
+}
+.cover-collage.count-4 {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
 }
 .cover-placeholder {
   font-size: 26px;
@@ -508,15 +597,6 @@ async function importArchive() {
 .card-info p {
   margin: 3px 0 0;
   font-size: 12px;
-}
-.card-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 12px 12px;
-}
-.spacer {
-  flex: 1;
 }
 .danger-icon:hover {
   color: #ff9c9c;

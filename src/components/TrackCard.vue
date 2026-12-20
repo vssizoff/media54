@@ -40,6 +40,7 @@ import prevIcon from '../assets/prev.svg'
 import nextIcon from '../assets/next.svg'
 import pagesIcon from '../assets/pages.svg'
 import removeIcon from '../assets/remove.svg'
+import closeIcon from '../assets/close.svg'
 import renameIcon from '../assets/rename.svg'
 import blockIcon from '../assets/block.svg'
 import unblockIcon from '../assets/unblock.svg'
@@ -613,7 +614,9 @@ function onHeaderClick(e: MouseEvent) {
             <div class="modal pages-modal">
               <header class="modal-head">
                 <h2>Страницы — {{ item.title }}</h2>
-                <button class="icon-btn" @click="pagesOpen = false">✕</button>
+                <button class="icon-btn" aria-label="Закрыть" @click="pagesOpen = false">
+                  <Icon :src="closeIcon" />
+                </button>
               </header>
               <div class="modal-body pages-grid">
                 <button

@@ -175,7 +175,7 @@ pub fn file_url_to_path(url: &str) -> String {
 }
 
 /// Формирует краткие карточки коллекций для Launcher-экрана
-/// (название, число треков, обложка из первого доступного thumb).
+/// (название, число треков, до четырёх превью-миниатюр для мозаики).
 pub fn list_summaries(app: &AppHandle, state: &AppState) -> Vec<CollectionSummary> {
     let collections = load_all_from_disk(&state.data_dir);
     {
@@ -188,22 +188,26 @@ pub fn list_summaries(app: &AppHandle, state: &AppState) -> Vec<CollectionSummar
         .values()
         .map(|col| {
             let dir = collection_dir(&state.data_dir, &col.id);
-            let mut cover = None;
+            let mut cover_thumbs = Vec::new();
             for item in &col.items {
                 if let Some(thumb) = &item.thumb {
                     let p = dir.join(thumb);
                     if p.exists() {
                         allow_file(app, &p);
-                        cover = Some(p.to_string_lossy().to_string());
-                        break;
+                        cover_thumbs.push(p.to_string_lossy().to_string());
+                        if cover_thumbs.len() >= 4 {
+                            break;
+                        }
                     }
                 }
             }
+            let cover_thumb = cover_thumbs.first().cloned();
             CollectionSummary {
                 id: col.id.clone(),
                 title: col.title.clone(),
                 item_count: col.items.len(),
-                cover_thumb: cover,
+                cover_thumb,
+                cover_thumbs,
                 updated_at: col.updated_at,
             }
         })
