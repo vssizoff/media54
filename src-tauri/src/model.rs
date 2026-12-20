@@ -208,3 +208,80 @@ pub struct StageEventPayload {
     pub stage: StageState,
     pub is_presentation: bool,
 }
+
+fn default_playlist_version() -> u32 {
+    1
+}
+
+/// Аудиотрек внутри плейлиста (отдельная сущность, не зависящая от коллекций).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistTrack {
+    pub id: String,
+    pub title: String,
+    /// Абсолютный путь к аудиофайлу.
+    pub path: String,
+    #[serde(default)]
+    pub duration: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    #[serde(default = "default_playlist_version")]
+    pub version: u32,
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default)]
+    pub tracks: Vec<PlaylistTrack>,
+}
+
+impl Playlist {
+    pub fn new(title: String) -> Self {
+        let now = now_ms();
+        Self {
+            version: default_playlist_version(),
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            created_at: now,
+            updated_at: now,
+            tracks: Vec::new(),
+        }
+    }
+
+    pub fn track(&self, id: &str) -> Option<&PlaylistTrack> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn track_index(&self, id: &str) -> Option<usize> {
+        self.tracks.iter().position(|t| t.id == id)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistSummary {
+    pub id: String,
+    pub title: String,
+    pub track_count: usize,
+    pub total_duration: f64,
+    pub updated_at: u64,
+}
+
+/// Текущее состояние воспроизведения плейлиста (для UI).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistState {
+    pub playlist_id: String,
+    pub active: bool,
+    pub track_id: Option<String>,
+    pub index: Option<usize>,
+    pub position: f64,
+    pub duration: f64,
+    pub paused: bool,
+    pub playing: bool,
+}

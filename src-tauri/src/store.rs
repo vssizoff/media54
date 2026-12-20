@@ -6,7 +6,7 @@
 //! Здесь же реализована одноразовая миграция старых коллекций Electron из
 //! `~/.media54/<n>/collection.json` (без копирования больших файлов).
 
-use crate::model::{Collection, CollectionSummary, Item, LoadResult, Source};
+use crate::model::{Collection, CollectionSummary, Item, LoadResult, Playlist, Source};
 use crate::AppState;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -20,6 +20,45 @@ pub fn collections_root(data_dir: &Path) -> PathBuf {
 
 pub fn collection_dir(data_dir: &Path, id: &str) -> PathBuf {
     collections_root(data_dir).join(id)
+}
+
+pub fn playlists_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("playlists")
+}
+
+pub fn playlist_dir(data_dir: &Path, id: &str) -> PathBuf {
+    playlists_root(data_dir).join(id)
+}
+
+/// Записывает `playlists/<id>/playlist.json` (создаёт папку при необходимости).
+pub fn write_playlist(data_dir: &Path, playlist: &Playlist) -> Result<(), String> {
+    let dir = playlist_dir(data_dir, &playlist.id);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(playlist).map_err(|e| e.to_string())?;
+    atomic_write(&dir.join("playlist.json"), &json).map_err(|e| e.to_string())
+}
+
+pub fn read_playlist_dir(dir: &Path) -> Result<Playlist, String> {
+    let text = fs::read_to_string(dir.join("playlist.json")).map_err(|e| e.to_string())?;
+    serde_json::from_str::<Playlist>(&text).map_err(|e| e.to_string())
+}
+
+/// Сканирует `playlists/` и возвращает все валидные плейлисты по id.
+pub fn load_all_playlists_from_disk(data_dir: &Path) -> HashMap<String, Playlist> {
+    let mut map = HashMap::new();
+    let root = playlists_root(data_dir);
+    if let Ok(entries) = fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Ok(playlist) = read_playlist_dir(&path) {
+                map.insert(playlist.id.clone(), playlist);
+            }
+        }
+    }
+    map
 }
 
 /// Атомарно записывает текстовые данные: временный файл в той же папке,

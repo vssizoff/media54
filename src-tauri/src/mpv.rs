@@ -631,6 +631,17 @@ fn poll_loop(app: AppHandle, rt: Arc<PlayerRuntime>) {
             .unwrap()
             .insert(key.clone(), ps.clone());
         let _ = app.emit("player:state", &ps);
+        if let Some(playlist_id) = collection_id.strip_prefix(crate::playlist::OWNER_PREFIX) {
+            crate::playlist::on_tick(
+                &app,
+                state.inner(),
+                playlist_id,
+                &rt.item_id,
+                pos,
+                duration,
+                paused,
+            );
+        }
         if rt.is_video {
             crate::sync_projector_video(state.inner(), &collection_id, &rt, pos, paused, false);
         }
@@ -653,6 +664,11 @@ fn poll_loop(app: AppHandle, rt: Arc<PlayerRuntime>) {
             return;
         }
         players.remove(&key);
+    }
+    if let Some(playlist_id) = collection_id.strip_prefix(crate::playlist::OWNER_PREFIX) {
+        if crate::playlist::on_track_end(&app, state.inner(), playlist_id, &rt.item_id) {
+            return;
+        }
     }
     let last_pos = *rt.position.lock().unwrap();
     let effective = *rt.effective.lock().unwrap();

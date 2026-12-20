@@ -125,3 +125,38 @@ export interface CollectionChanged {
   collectionId: string
   sourceWindow?: string | null
 }
+
+export interface PlaylistTrack {
+  id: string
+  title: string
+  path: string
+  duration: number
+}
+
+export interface Playlist {
+  version: number
+  id: string
+  title: string
+  createdAt: number
+  updatedAt: number
+  tracks: PlaylistTrack[]
+}
+
+export interface PlaylistSummary {
+  id: string
+  title: string
+  trackCount: number
+  totalDuration: number
+  updatedAt: number
+}
+
+export interface PlaylistState {
+  playlistId: string
+  active: boolean
+  trackId?: string | null
+  index?: number | null
+  position: number
+  duration: number
+  paused: boolean
+  playing: boolean
+}

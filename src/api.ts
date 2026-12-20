@@ -15,6 +15,9 @@ import type {
   LoadResult,
   MonitorInfo,
   PlayerState,
+  Playlist,
+  PlaylistState,
+  PlaylistSummary,
   StageState
 } from './types'
 
@@ -152,6 +155,33 @@ export const api = {
   playerFadePauseBlock: (collectionId: string, itemId?: string) =>
     invoke<void>('player_fade_pause_block', { collectionId, itemId }),
 
+  playlistsList: () => invoke<PlaylistSummary[]>('playlists_list'),
+  playlistCreate: (title?: string) => invoke<Playlist>('playlist_create', { title }),
+  playlistLoad: (id: string) => invoke<Playlist>('playlist_load', { id }),
+  playlistRename: (id: string, title: string) =>
+    invoke<Playlist>('playlist_rename', { id, title }),
+  playlistDelete: (id: string) => invoke<void>('playlist_delete', { id }),
+  playlistAddTracks: (playlistId: string, paths: string[], insertIndex?: number) =>
+    invoke<Playlist>('playlist_add_tracks', { playlistId, paths, insertIndex }),
+  playlistRemoveTrack: (playlistId: string, trackId: string) =>
+    invoke<Playlist>('playlist_remove_track', { playlistId, trackId }),
+  playlistReorder: (playlistId: string, trackIds: string[]) =>
+    invoke<Playlist>('playlist_reorder', { playlistId, trackIds }),
+  playlistGetState: (playlistId: string) =>
+    invoke<PlaylistState>('playlist_get_state', { playlistId }),
+  playlistGetStates: () => invoke<PlaylistState[]>('playlist_get_states'),
+  playlistPlay: (playlistId: string, trackId?: string) =>
+    invoke<void>('playlist_play', { playlistId, trackId }),
+  playlistPause: (playlistId: string) =>
+    invoke<void>('playlist_pause', { playlistId }),
+  playlistStop: (playlistId: string) => invoke<void>('playlist_stop', { playlistId }),
+  playlistNext: (playlistId: string) => invoke<void>('playlist_next', { playlistId }),
+  playlistPrev: (playlistId: string) => invoke<void>('playlist_prev', { playlistId }),
+  playlistFadeOutPause: (playlistId: string) =>
+    invoke<void>('playlist_fade_out_pause', { playlistId }),
+  playlistSeek: (playlistId: string, sec: number) =>
+    invoke<void>('playlist_seek', { playlistId, sec }),
+
   openWorkspaceWindow: (collectionId: string) =>
     invoke<void>('open_workspace_window', { collectionId }),
   openProjectorWindow: (collectionId: string, index: number) =>
@@ -175,5 +205,8 @@ export type {
   LoadResult,
   MonitorInfo,
   PlayerState,
+  Playlist,
+  PlaylistState,
+  PlaylistSummary,
   StageState
 }

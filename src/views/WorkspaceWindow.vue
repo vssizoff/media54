@@ -16,6 +16,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api } from '../api'
 import LauncherView from './LauncherView.vue'
 import CollectionPanel from './CollectionPanel.vue'
+import PlaylistsView from './PlaylistsView.vue'
 
 interface Tab {
   id: string
@@ -29,6 +30,7 @@ const props = defineProps<{
 const tabs = ref<Tab[]>([])
 const activeId = ref<string | null>(null)
 const showLauncher = ref(true)
+const showPlaylists = ref(false)
 const missingTools = ref<string[]>([])
 let persistReady = false
 
@@ -36,6 +38,7 @@ interface StoredTabs {
   tabs: Tab[]
   activeId: string | null
   showLauncher: boolean
+  showPlaylists: boolean
 }
 
 function tabsStorageKey(): string {
@@ -53,7 +56,8 @@ function restoreTabs(): StoredTabs | null {
         .filter(t => t && typeof t.id === 'string' && t.id.length > 0)
         .map(t => ({ id: t.id, title: typeof t.title === 'string' && t.title ? t.title : 'Коллекция' })),
       activeId: typeof parsed.activeId === 'string' ? parsed.activeId : null,
-      showLauncher: parsed.showLauncher !== false
+      showLauncher: parsed.showLauncher !== false,
+      showPlaylists: parsed.showPlaylists === true
     }
   } catch {
     return null
@@ -68,7 +72,8 @@ function persistTabs() {
       JSON.stringify({
         tabs: tabs.value,
         activeId: activeId.value,
-        showLauncher: showLauncher.value
+        showLauncher: showLauncher.value,
+        showPlaylists: showPlaylists.value
       })
     )
   } catch {
@@ -76,10 +81,11 @@ function persistTabs() {
   }
 }
 
-watch([tabs, activeId, showLauncher], persistTabs, { deep: true })
+watch([tabs, activeId, showLauncher, showPlaylists], persistTabs, { deep: true })
 
 const isWorkspaceWindow = computed(() => props.windowLabel.startsWith('workspace-'))
 const title = computed(() => {
+  if (showPlaylists.value) return 'Media54 — Плейлисты'
   if (showLauncher.value) return 'Media54 — Коллекции'
   const tab = tabs.value.find(t => t.id === activeId.value)
   return tab ? `Media54 — ${tab.title}` : 'Media54'
@@ -102,6 +108,7 @@ function addTab(id: string, titleText = 'Коллекция') {
   }
   activeId.value = id
   showLauncher.value = false
+  showPlaylists.value = false
   void syncWindowTitle()
 }
 
@@ -112,8 +119,11 @@ function closeTab(id: string) {
   if (activeId.value === id) {
     const next = tabs.value[idx] || tabs.value[idx - 1] || null
     activeId.value = next?.id ?? null
-    if (!next && !isWorkspaceWindow.value) showLauncher.value = true
-    if (!next && isWorkspaceWindow.value) showLauncher.value = true
+    if (!next) {
+      showPlaylists.value = false
+      if (!isWorkspaceWindow.value) showLauncher.value = true
+      if (isWorkspaceWindow.value) showLauncher.value = true
+    }
   }
   void syncWindowTitle()
 }
@@ -129,6 +139,13 @@ async function detachTab(id: string) {
 
 function openLauncher() {
   showLauncher.value = true
+  showPlaylists.value = false
+  void syncWindowTitle()
+}
+
+function openPlaylists() {
+  showPlaylists.value = true
+  showLauncher.value = false
   void syncWindowTitle()
 }
 
@@ -163,6 +180,7 @@ function onTitleChange(id: string, titleText: string) {
 function onTabClick(id: string) {
   activeId.value = id
   showLauncher.value = false
+  showPlaylists.value = false
   void syncWindowTitle()
 }
 
@@ -185,7 +203,10 @@ async function onCollectionsChanged() {
     if (tabs.value.length !== before) {
       if (activeId.value && !tabs.value.some(t => t.id === activeId.value)) {
         activeId.value = tabs.value[0]?.id ?? null
-        if (!activeId.value) showLauncher.value = true
+        if (!activeId.value) {
+          showPlaylists.value = false
+          showLauncher.value = true
+        }
       }
       void syncWindowTitle()
     }
@@ -206,6 +227,15 @@ onMounted(async () => {
     })
 
   const stored = restoreTabs()
+  if (
+    stored &&
+    !stored.tabs.length &&
+    stored.showPlaylists &&
+    !isWorkspaceWindow.value
+  ) {
+    showPlaylists.value = true
+    showLauncher.value = false
+  }
   if (stored && stored.tabs.length) {
     let existing: Set<string> | null = null
     try {
@@ -222,11 +252,15 @@ onMounted(async () => {
         ? stored.activeId
         : tabs.value[0].id
       showLauncher.value = stored.showLauncher
-      if (!showLauncher.value && !activeId.value) showLauncher.value = true
+      showPlaylists.value = !isWorkspaceWindow.value && stored.showPlaylists
+      if (!showLauncher.value && !showPlaylists.value && !activeId.value) {
+        showLauncher.value = true
+      }
     }
   }
 
   if (isWorkspaceWindow.value) {
+    showPlaylists.value = false
     const id = props.windowLabel.slice('workspace-'.length)
     if (id) {
       if (!tabs.value.some(t => t.id === id)) {
@@ -248,7 +282,7 @@ onMounted(async () => {
       return
     }
   }
-  if (!tabs.value.length) {
+  if (!tabs.value.length && !showPlaylists.value) {
     // Главное окно без сохранённых вкладок стартует с экрана коллекций.
     showLauncher.value = true
   }
@@ -274,6 +308,14 @@ onBeforeUnmount(() => {
       >
         <span class="brand-mark">M54</span>
         <span class="brand-label">Коллекции</span>
+      </button>
+      <button
+        class="nav-btn"
+        :class="{ active: showPlaylists }"
+        title="Плейлисты"
+        @click="openPlaylists"
+      >
+        ♫ Плейлисты
       </button>
       <div class="tabs-scroll">
         <div
@@ -307,7 +349,8 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="workspace-body">
-      <LauncherView v-if="showLauncher" @open="onLauncherOpen" />
+      <PlaylistsView v-if="showPlaylists" />
+      <LauncherView v-else-if="showLauncher" @open="onLauncherOpen" />
       <CollectionPanel
         v-else-if="activeId"
         :key="activeId"
@@ -359,6 +402,28 @@ onBeforeUnmount(() => {
 .brand-btn.active {
   border-color: var(--accent);
   background: rgba(124, 211, 255, 0.1);
+}
+.nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  flex: none;
+}
+.nav-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.nav-btn.active {
+  border-color: var(--accent);
+  background: rgba(124, 211, 255, 0.1);
+  color: var(--accent);
 }
 .brand-mark {
   display: inline-flex;

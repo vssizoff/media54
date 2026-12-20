@@ -17,9 +17,13 @@ mod archive;
 mod media;
 mod model;
 mod mpv;
+mod playlist;
 mod store;
 
-use model::{Collection, CollectionSummary, LoadResult, MonitorInfo, PlayerState, StageState};
+use model::{
+    Collection, CollectionSummary, LoadResult, MonitorInfo, PlayerState, Playlist, PlaylistState,
+    StageState,
+};
 use mpv::PlayerRuntime;
 use serde_json::json;
 use std::collections::HashMap;
@@ -39,6 +43,9 @@ pub struct AppState {
     pub stages: Mutex<HashMap<String, StageState>>,
     pub players: Mutex<HashMap<String, Arc<PlayerRuntime>>>,
     pub player_states: Mutex<HashMap<String, PlayerState>>,
+    /// Плейлисты — отдельная от коллекций сущность.
+    pub playlists: Mutex<HashMap<String, Playlist>>,
+    pub playlist_states: Mutex<HashMap<String, PlaylistState>>,
     pub generation: AtomicU64,
     /// Коллекция, чья сцена менялась последней (для окна Preview).
     pub active_collection: Mutex<Option<String>>,
@@ -100,7 +107,11 @@ pub fn collection_player_states(state: &AppState, collection_id: &str) -> Vec<Pl
 }
 
 /// Возвращает runtime mpv конкретного трека.
-fn get_runtime(state: &AppState, collection_id: &str, item_id: &str) -> Option<Arc<PlayerRuntime>> {
+pub(crate) fn get_runtime(
+    state: &AppState,
+    collection_id: &str,
+    item_id: &str,
+) -> Option<Arc<PlayerRuntime>> {
     state
         .players
         .lock()
@@ -490,6 +501,8 @@ impl AppState {
             stages: Mutex::new(HashMap::new()),
             players: Mutex::new(HashMap::new()),
             player_states: Mutex::new(HashMap::new()),
+            playlists: Mutex::new(HashMap::new()),
+            playlist_states: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(1),
             active_collection: Mutex::new(None),
             projectors: Mutex::new(Vec::new()),
@@ -1978,10 +1991,13 @@ pub fn run() {
                 .unwrap_or_else(|_| PathBuf::from(".").join("media54-data"));
             fs::create_dir_all(&data_dir)?;
             fs::create_dir_all(store::collections_root(&data_dir))?;
+            fs::create_dir_all(store::playlists_root(&data_dir))?;
             let migrated = store::migrate_legacy(app.handle(), &data_dir);
             let state = AppState::new(data_dir.clone());
             let initial = store::load_all_from_disk(&data_dir);
             *state.collections.lock().unwrap() = initial;
+            let initial_playlists = store::load_all_playlists_from_disk(&data_dir);
+            *state.playlists.lock().unwrap() = initial_playlists;
             app.manage(state);
             // Тяжёлые ffprobe/ffmpeg для legacy-коллекций не блокируют старт.
             for id in migrated {
@@ -2032,7 +2048,24 @@ pub fn run() {
             preview_toggle,
             preview_set_always_on_top,
             open_projector_window,
-            check_runtime
+            check_runtime,
+            playlist::playlists_list,
+            playlist::playlist_create,
+            playlist::playlist_load,
+            playlist::playlist_rename,
+            playlist::playlist_delete,
+            playlist::playlist_add_tracks,
+            playlist::playlist_remove_track,
+            playlist::playlist_reorder,
+            playlist::playlist_get_state,
+            playlist::playlist_get_states,
+            playlist::playlist_play,
+            playlist::playlist_pause,
+            playlist::playlist_stop,
+            playlist::playlist_next,
+            playlist::playlist_prev,
+            playlist::playlist_fade_out_pause,
+            playlist::playlist_seek
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
