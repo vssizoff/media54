@@ -11,6 +11,8 @@ const props = defineProps<{
   position: number
   peaks?: number[]
   disabled?: boolean
+  /** Загрузчик кадра предпросмотра (для видео); при наведении показывает кадр на времени. */
+  previewLoader?: ((sec: number) => Promise<string | null>) | null
 }>()
 
 const emit = defineEmits<{
@@ -24,6 +26,50 @@ let dragging = false
 let pendingSeek: number | null = null
 let lastEmit = 0
 let raf: number | null = null
+
+interface HoverPreview {
+  visible: boolean
+  x: number
+  top: number
+  bottom: number
+  below: boolean
+  sec: number
+  bucket: number
+  url: string | null
+  loading: boolean
+}
+
+const hover = ref<HoverPreview>({
+  visible: false,
+  x: 0,
+  top: 0,
+  bottom: 0,
+  below: false,
+  sec: 0,
+  bucket: -1,
+  url: null,
+  loading: false
+})
+let previewTimer: number | null = null
+let previewSeq = 0
+let previewInFlight = false
+let pendingPreview: { sec: number; bucket: number } | null = null
+
+const hoverStyle = computed(() => {
+  if (!hover.value.visible) return {}
+  if (hover.value.below) {
+    return {
+      left: `${hover.value.x}px`,
+      top: `${hover.value.bottom + 8}px`,
+      transform: 'translateX(-50%)'
+    }
+  }
+  return {
+    left: `${hover.value.x}px`,
+    top: `${hover.value.top - 8}px`,
+    transform: 'translate(-50%, -100%)'
+  }
+})
 
 const safeDuration = computed(() => (props.duration > 0 ? props.duration : 0))
 const ratio = computed(() => {
@@ -112,14 +158,95 @@ function emitSeek(sec: number, force = false) {
   emit('seek', sec)
 }
 
+function resetHoverPreview() {
+  hover.value.visible = false
+  hover.value.url = null
+  hover.value.loading = false
+  if (previewTimer != null) {
+    window.clearTimeout(previewTimer)
+    previewTimer = null
+  }
+  previewSeq++
+  pendingPreview = null
+}
+
+async function loadPreview(sec: number, bucket: number) {
+  const loader = props.previewLoader
+  if (!loader) return
+  if (previewInFlight) {
+    pendingPreview = { sec, bucket }
+    return
+  }
+  previewInFlight = true
+  const seq = ++previewSeq
+  try {
+    const url = await loader(Math.max(0, sec))
+    if (seq === previewSeq && hover.value.visible && hover.value.bucket === bucket) {
+      hover.value.url = url
+      hover.value.loading = false
+    }
+  } catch {
+    if (seq === previewSeq && hover.value.visible && hover.value.bucket === bucket) {
+      hover.value.loading = false
+    }
+  } finally {
+    previewInFlight = false
+    const pending = pendingPreview
+    pendingPreview = null
+    if (pending && hover.value.visible && hover.value.bucket === pending.bucket) {
+      void loadPreview(pending.sec, pending.bucket)
+    }
+  }
+}
+
+function scheduleHoverPreview(sec: number, bucket: number) {
+  if (!props.previewLoader) return
+  if (previewTimer != null) window.clearTimeout(previewTimer)
+  previewTimer = window.setTimeout(() => {
+    previewTimer = null
+    void loadPreview(sec, bucket)
+  }, 90)
+}
+
+function updateHover(e: PointerEvent) {
+  if (!props.previewLoader || props.disabled || !safeDuration.value) {
+    if (hover.value.visible) resetHoverPreview()
+    return
+  }
+  const host = wrap.value
+  if (!host) return
+  const rect = host.getBoundingClientRect()
+  if (rect.width <= 0) return
+  const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left))
+  const sec = (x / rect.width) * safeDuration.value
+  const bucket = Math.floor(sec)
+  const below = rect.top < 160
+  const left = Math.max(92, Math.min(window.innerWidth - 92, e.clientX))
+  const changed = !hover.value.visible || hover.value.bucket !== bucket
+  hover.value = {
+    visible: true,
+    x: left,
+    top: rect.top,
+    bottom: rect.bottom,
+    below,
+    sec,
+    bucket,
+    url: hover.value.url,
+    loading: changed ? true : hover.value.loading
+  }
+  if (changed) scheduleHoverPreview(sec, bucket)
+}
+
 function onPointerDown(e: PointerEvent) {
   if (props.disabled || !safeDuration.value) return
   e.preventDefault()
   dragging = true
+  updateHover(e)
   ;(e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId)
   emitSeek(timeFromEvent(e), true)
 }
 function onPointerMove(e: PointerEvent) {
+  if (!props.disabled) updateHover(e)
   if (!dragging || props.disabled) return
   emitSeek(timeFromEvent(e))
 }
@@ -131,6 +258,9 @@ function onPointerUp(e: PointerEvent) {
     emitSeek(pendingSeek, true)
     pendingSeek = null
   }
+}
+function onPointerLeave() {
+  if (!dragging) resetHoverPreview()
 }
 function onKeydown(e: KeyboardEvent) {
   if (props.disabled || !safeDuration.value) return
@@ -158,6 +288,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   ro?.disconnect()
   if (raf) cancelAnimationFrame(raf)
+  resetHoverPreview()
 })
 watch([() => props.position, () => props.peaks, () => props.duration], () => draw(), {
   deep: false
@@ -184,8 +315,8 @@ watch(
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
       @pointercancel="onPointerUp"
+      @pointerleave="onPointerLeave"
       @keydown="onKeydown"
-      @pointerdown.stop
     >
       <canvas ref="canvas"></canvas>
     </div>
@@ -194,6 +325,20 @@ watch(
       <span class="seek-peaks-hint" v-if="!peaks || !peaks.length">waveform…</span>
       <span>{{ formatTime(duration) }}</span>
     </div>
+    <Teleport to="body">
+      <div
+        v-if="hover.visible && previewLoader"
+        class="seek-hover-preview"
+        :class="{ below: hover.below, loading: hover.loading }"
+        :style="hoverStyle"
+      >
+        <div class="seek-hover-image">
+          <img v-if="hover.url" :src="hover.url" alt="" draggable="false" />
+          <span v-else class="seek-hover-placeholder">…</span>
+        </div>
+        <div class="seek-hover-time">{{ formatTime(hover.sec) }}</div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -237,5 +382,45 @@ canvas {
 }
 .seek-peaks-hint {
   opacity: 0.6;
+}
+.seek-hover-preview {
+  position: fixed;
+  z-index: 3000;
+  width: 176px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.22));
+  background: #05080e;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+.seek-hover-image {
+  width: 176px;
+  aspect-ratio: 16 / 9;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+}
+.seek-hover-image img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  transition: opacity 0.12s linear;
+}
+.seek-hover-preview.loading .seek-hover-image img {
+  opacity: 0.55;
+}
+.seek-hover-placeholder {
+  color: var(--muted);
+  font-size: 12px;
+}
+.seek-hover-time {
+  padding: 3px 6px;
+  font-size: 11px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
 }
 </style>

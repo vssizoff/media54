@@ -216,6 +216,14 @@ impl PlayerRuntime {
         *self.effective.lock().unwrap() = effective;
         self.set_property("volume", json!((effective * 100.0).clamp(0.0, 200.0)))
     }
+    pub fn apply_limiter(&self, enabled: bool) -> Result<(), String> {
+        let af = if enabled {
+            "lavfi=[alimiter=limit=0.95:level=false]"
+        } else {
+            ""
+        };
+        self.set_property("af", json!(af))
+    }
     pub fn quit(&self) {
         self.stop.store(true, Ordering::SeqCst);
         self.fade_gen.fetch_add(1, Ordering::SeqCst);
@@ -309,6 +317,7 @@ pub fn spawn_player(
     collection_id: String,
     item_id: String,
     is_video: bool,
+    limiter: bool,
     path: String,
     start: f64,
     autoplay: bool,
@@ -336,13 +345,15 @@ pub fn spawn_player(
             "--volume={}",
             (effective_volume * 100.0).clamp(0.0, 200.0)
         ))
-        .arg("--af=lavfi=[alimiter=limit=0.95:level=false]")
         .arg("--msg-level=all=warn")
         .arg("--no-osc")
         .arg("--no-input-default-bindings")
         .arg("--osd-level=0")
         .arg(format!("--input-ipc-server={ipc_path}"))
         .arg(format!("--start={:.3}", start.max(0.0)));
+    if limiter {
+        cmd.arg("--af=lavfi=[alimiter=limit=0.95:level=false]");
+    }
     if !autoplay {
         cmd.arg("--pause=yes");
     }

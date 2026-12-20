@@ -11,7 +11,7 @@
  * label окна. Состояние коллекций живёт в Rust, синхронизация между окнами
  * идёт через события `collection:changed` / `collections:changed`.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api } from '../api'
 import LauncherView from './LauncherView.vue'
@@ -29,6 +29,54 @@ const props = defineProps<{
 const tabs = ref<Tab[]>([])
 const activeId = ref<string | null>(null)
 const showLauncher = ref(true)
+const missingTools = ref<string[]>([])
+let persistReady = false
+
+interface StoredTabs {
+  tabs: Tab[]
+  activeId: string | null
+  showLauncher: boolean
+}
+
+function tabsStorageKey(): string {
+  return `media54:tabs:${props.windowLabel}`
+}
+
+function restoreTabs(): StoredTabs | null {
+  try {
+    const raw = localStorage.getItem(tabsStorageKey())
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as StoredTabs
+    if (!parsed || !Array.isArray(parsed.tabs)) return null
+    return {
+      tabs: parsed.tabs
+        .filter(t => t && typeof t.id === 'string' && t.id.length > 0)
+        .map(t => ({ id: t.id, title: typeof t.title === 'string' && t.title ? t.title : 'Коллекция' })),
+      activeId: typeof parsed.activeId === 'string' ? parsed.activeId : null,
+      showLauncher: parsed.showLauncher !== false
+    }
+  } catch {
+    return null
+  }
+}
+
+function persistTabs() {
+  if (!persistReady) return
+  try {
+    localStorage.setItem(
+      tabsStorageKey(),
+      JSON.stringify({
+        tabs: tabs.value,
+        activeId: activeId.value,
+        showLauncher: showLauncher.value
+      })
+    )
+  } catch {
+    /* localStorage может быть недоступен */
+  }
+}
+
+watch([tabs, activeId, showLauncher], persistTabs, { deep: true })
 
 const isWorkspaceWindow = computed(() => props.windowLabel.startsWith('workspace-'))
 const title = computed(() => {
@@ -148,27 +196,70 @@ async function onCollectionsChanged() {
 
 onMounted(async () => {
   window.addEventListener('media54:collections-changed', onCollectionsChanged)
+  void api
+    .checkRuntime()
+    .then(list => {
+      missingTools.value = list || []
+    })
+    .catch(() => {
+      /* диагностика не критична */
+    })
+
+  const stored = restoreTabs()
+  if (stored && stored.tabs.length) {
+    let existing: Set<string> | null = null
+    try {
+      const list = await api.collectionsList()
+      existing = new Set(list.map(c => c.id))
+    } catch {
+      /* оставляем сохранённые вкладки */
+    }
+    tabs.value = existing
+      ? stored.tabs.filter(t => existing!.has(t.id))
+      : stored.tabs
+    if (tabs.value.length) {
+      activeId.value = tabs.value.some(t => t.id === stored.activeId)
+        ? stored.activeId
+        : tabs.value[0].id
+      showLauncher.value = stored.showLauncher
+      if (!showLauncher.value && !activeId.value) showLauncher.value = true
+    }
+  }
+
   if (isWorkspaceWindow.value) {
     const id = props.windowLabel.slice('workspace-'.length)
     if (id) {
-      let titleText = 'Коллекция'
-      try {
-        const res = await api.collectionLoad(id)
-        titleText = res.collection.title
-      } catch {
-        /* коллекция могла быть удалена */
+      if (!tabs.value.some(t => t.id === id)) {
+        let titleText = 'Коллекция'
+        try {
+          const res = await api.collectionLoad(id)
+          titleText = res.collection.title
+        } catch {
+          /* коллекция могла быть удалена */
+        }
+        addTab(id, titleText)
+      } else if (!tabs.value.some(t => t.id === activeId.value)) {
+        activeId.value = id
       }
-      addTab(id, titleText)
+      showLauncher.value = false
+      persistReady = true
+      persistTabs()
+      void syncWindowTitle()
       return
     }
   }
-  // Главное окно всегда стартует с экрана коллекций.
-  showLauncher.value = true
+  if (!tabs.value.length) {
+    // Главное окно без сохранённых вкладок стартует с экрана коллекций.
+    showLauncher.value = true
+  }
+  persistReady = true
+  persistTabs()
   void syncWindowTitle()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('media54:collections-changed', onCollectionsChanged)
+  persistTabs()
 })
 </script>
 
@@ -209,6 +300,11 @@ onBeforeUnmount(() => {
       </div>
       <button class="new-tab-btn" title="Открыть коллекцию" @click="openLauncher">+</button>
     </nav>
+
+    <div v-if="missingTools.length" class="runtime-warning" role="status">
+      Не найдены внешние компоненты: <strong>{{ missingTools.join(', ') }}</strong>. Установите их
+      (см. README) или проверьте PATH/ресурсы приложения — часть функций может не работать.
+    </div>
 
     <div class="workspace-body">
       <LauncherView v-if="showLauncher" @open="onLauncherOpen" />
@@ -363,6 +459,15 @@ onBeforeUnmount(() => {
 .new-tab-btn:hover {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text);
+}
+.runtime-warning {
+  padding: 7px 14px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #ffe0a6;
+  background: rgba(255, 190, 90, 0.12);
+  border-bottom: 1px solid rgba(255, 190, 90, 0.35);
+  flex: none;
 }
 .workspace-body {
   flex: 1;

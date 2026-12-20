@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { convertFileSrc } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type {
+  ArchiveProgress,
   Collection,
   CollectionChanged,
   CollectionSummary,
@@ -53,6 +54,19 @@ export const api = {
     invoke<number[]>('ensure_waveform', { collectionId, itemId }),
   ensurePdfPage: (collectionId: string, itemId: string, page: number, width = 1920) =>
     invoke<string>('ensure_pdf_page', { collectionId, itemId, page, width }),
+  videoPreviewFrame: (
+    collectionId: string,
+    itemId: string,
+    sec: number,
+    options?: { width?: number; live?: boolean }
+  ) =>
+    invoke<string>('video_preview_frame', {
+      collectionId,
+      itemId,
+      sec,
+      width: options?.width,
+      live: options?.live
+    }),
   exportArchive: (collectionId: string, dest: string, includeReferenced: boolean) =>
     invoke<string>('collection_export_archive', { collectionId, dest, includeReferenced }),
   importArchive: (zipPath: string) =>
@@ -94,6 +108,8 @@ export const api = {
     invoke<number>('player_set_track_volume', { collectionId, itemId, volume }),
   setMasterVolume: (collectionId: string, volume: number) =>
     invoke<number>('player_set_master_volume', { collectionId, volume }),
+  setLimiter: (collectionId: string, enabled: boolean) =>
+    invoke<void>('player_set_limiter', { collectionId, enabled }),
   playerFade: (
     collectionId: string,
     direction: 'in' | 'out',
@@ -108,7 +124,10 @@ export const api = {
     invoke<void>('open_workspace_window', { collectionId }),
   openProjectorWindow: (collectionId: string, index: number) =>
     invoke<void>('open_projector_window', { collectionId, index }),
-  previewToggle: () => invoke<boolean>('preview_toggle')
+  previewToggle: () => invoke<boolean>('preview_toggle'),
+  previewSetAlwaysOnTop: (enabled: boolean) =>
+    invoke<boolean>('preview_set_always_on_top', { enabled }),
+  checkRuntime: () => invoke<string[]>('check_runtime')
 }
 
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
@@ -116,6 +135,7 @@ export function onEvent<T>(name: string, handler: (payload: T) => void): Promise
 }
 
 export type {
+  ArchiveProgress,
   Collection,
   CollectionChanged,
   CollectionSummary,

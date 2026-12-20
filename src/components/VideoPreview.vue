@@ -1,10 +1,13 @@
-<!-- Poster preview for a video track. Playback is owned by backend mpv. -->
+<!--
+  Живой предпросмотр проектора для видео в правой панели.
+  Кадры извлекаются backend-ом через ffmpeg и показываются как JPEG-картинки
+  (<img>). Это сознательно не <video>/GStreamer и не встроенный libmpv:
+  никаких новых нативных зависимостей, поэтому упаковка AppImage не страдает.
+-->
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api, assetUrl } from '../api'
 import { appState, emptyPlayer, emptyStage, ensureCollectionState } from '../state'
-import playIcon from '../assets/play.svg'
-import pauseIcon from '../assets/pause.svg'
 
 const props = withDefaults(
   defineProps<{
@@ -21,40 +24,142 @@ const stage = computed(() => appState.stages[props.collectionId] ?? emptyStage(p
 const player = computed(() => appState.players[props.collectionId] ?? emptyPlayer(props.collectionId))
 const active = computed(() => stage.value.active && stage.value.itemId === props.itemId)
 const playerActive = computed(() => player.value.active && player.value.itemId === props.itemId)
-const playing = computed(() => active.value && playerActive.value && player.value.playing)
 const blocked = computed(() => props.mirrorBlocked && active.value && stage.value.blocked)
 const posterUrl = computed(() => assetUrl(props.poster || ''))
 
-async function togglePlayback() {
-  if (!active.value || blocked.value) return
-  try {
-    if (!playerActive.value) {
-      await api.stageShowItem(props.collectionId, props.itemId, { autoplay: true, reveal: true })
-    } else if (player.value.playing && !stage.value.blocked) {
-      await api.stagePause(props.collectionId)
-    } else {
-      await api.stageResumeReveal(props.collectionId)
-    }
-  } catch (error) {
-    console.warn('[video-preview] playback toggle failed', error)
+const frameUrl = ref('')
+const frameLoading = ref(false)
+let timer: number | null = null
+let inFlight = false
+let frameSeq = 0
+let lastPreviewPos = -1
+
+function clearTimer() {
+  if (timer != null) {
+    window.clearInterval(timer)
+    timer = null
   }
 }
+
+function preloadImage(url: string): Promise<boolean> {
+  return new Promise(resolve => {
+    const img = new Image()
+    img.onload = () => resolve(true)
+    img.onerror = () => resolve(false)
+    img.src = url
+  })
+}
+
+async function fetchFrame() {
+  if (!active.value || blocked.value || !props.itemId) return
+  if (inFlight) return
+  inFlight = true
+  const seq = ++frameSeq
+  const itemId = props.itemId
+  const pos = Math.max(0, playerActive.value ? player.value.position : 0)
+  lastPreviewPos = pos
+  frameLoading.value = true
+  try {
+    const path = await api.videoPreviewFrame(props.collectionId, itemId, pos, {
+      width: 480,
+      live: true
+    })
+    const url = assetUrl(path)
+    const loaded = await preloadImage(url)
+    if (
+      loaded &&
+      seq === frameSeq &&
+      active.value &&
+      !blocked.value &&
+      props.itemId === itemId
+    ) {
+      frameUrl.value = url
+    }
+  } catch {
+    /* оставляем предыдущий кадр/постер */
+  } finally {
+    frameLoading.value = false
+    inFlight = false
+    // Если за время запроса позиция изменилась на паузе (seek), догоняем кадр.
+    if (active.value && !blocked.value && !player.value.playing) {
+      const current = playerActive.value ? player.value.position : 0
+      if (Math.abs(current - lastPreviewPos) > 0.15) void fetchFrame()
+    }
+  }
+}
+
+function restartTimer() {
+  clearTimer()
+  frameSeq++
+  if (!active.value || blocked.value) {
+    frameUrl.value = ''
+    return
+  }
+  void fetchFrame()
+  timer = window.setInterval(() => {
+    if (active.value && !blocked.value && player.value.playing) void fetchFrame()
+  }, 200)
+}
+
+watch(
+  [active, blocked, () => props.itemId, () => props.collectionId],
+  () => {
+    frameUrl.value = ''
+    lastPreviewPos = -1
+    restartTimer()
+  },
+  { immediate: true }
+)
+
+watch(
+  () => player.value.position,
+  pos => {
+    if (
+      active.value &&
+      !blocked.value &&
+      !player.value.playing &&
+      Math.abs(pos - lastPreviewPos) > 0.15
+    ) {
+      void fetchFrame()
+    }
+  }
+)
+
+watch(
+  () => player.value.playing,
+  playing => {
+    if (!playing && active.value && !blocked.value) void fetchFrame()
+  }
+)
+
+onBeforeUnmount(() => {
+  clearTimer()
+  frameSeq++
+})
+
+const displayUrl = computed(() => {
+  if (blocked.value) return ''
+  return frameUrl.value || posterUrl.value
+})
 </script>
 
 <template>
-  <div class="video-preview" title="Превью видео">
-    <img v-if="posterUrl" class="video-poster" :src="posterUrl" alt="" draggable="false" />
+  <div class="video-preview" title="Предпросмотр проектора">
+    <img
+      v-if="displayUrl"
+      class="video-poster"
+      :class="{ 'is-live': !!frameUrl && !blocked }"
+      :src="displayUrl"
+      alt=""
+      draggable="false"
+    />
     <div v-else class="video-placeholder">Видео</div>
     <div v-if="blocked" class="blocked-overlay">Заглушено</div>
-    <button
-      v-else-if="active"
-      class="preview-play-btn"
-      type="button"
-      :aria-label="playing && !stage.blocked ? 'Пауза' : 'Воспроизвести'"
-      @click="togglePlayback"
-    >
-      <img :src="playing ? pauseIcon : playIcon" alt="" />
-    </button>
+    <div
+      v-if="frameLoading && !blocked && !frameUrl"
+      class="preview-loading"
+      aria-hidden="true"
+    ></div>
   </div>
 </template>
 
@@ -90,25 +195,26 @@ async function togglePlayback() {
   color: var(--muted);
   font-size: 12px;
   text-transform: uppercase;
+  z-index: 2;
 }
-.preview-play-btn {
+.preview-loading {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(5, 8, 14, 0.72);
-  cursor: pointer;
+  left: 0;
+  top: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0.7;
+  animation: preview-scan 1.1s linear infinite;
 }
-.preview-play-btn:hover {
-  border-color: var(--accent);
-  background: rgba(30, 42, 61, 0.95);
-}
-.preview-play-btn img {
-  width: 14px;
-  height: 14px;
+@keyframes preview-scan {
+  0% {
+    transform: translateY(0);
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 0.25;
+  }
 }
 </style>

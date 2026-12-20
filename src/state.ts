@@ -111,6 +111,9 @@ export async function initAppEvents(): Promise<void> {
     }),
     onEvent<unknown>('import:progress', payload => {
       window.dispatchEvent(new CustomEvent('media54:import-progress', { detail: payload }))
+    }),
+    onEvent<unknown>('archive:progress', payload => {
+      window.dispatchEvent(new CustomEvent('media54:archive-progress', { detail: payload }))
     })
   ])
   try {

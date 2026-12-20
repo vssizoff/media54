@@ -20,7 +20,6 @@ import {
 import WaveformSeek from './WaveformSeek.vue'
 import VolumeSlider from './VolumeSlider.vue'
 import PdfPageThumb from './PdfPageThumb.vue'
-import VideoPreview from './VideoPreview.vue'
 
 import audioIcon from '../assets/audio.svg'
 import videoIcon from '../assets/video.svg'
@@ -57,6 +56,7 @@ const emit = defineEmits<{
   (e: 'volume', value: number): void
   (e: 'delete'): void
   (e: 'contextmenu', event: MouseEvent): void
+  (e: 'error', message: string): void
 }>()
 
 ensureCollectionState(props.collectionId)
@@ -116,11 +116,19 @@ const thumbUrl = computed(() => {
   if (props.item.thumb) return assetForItem(props.dir, props.item.thumb)
   return ''
 })
-const originalUrl = computed(() => {
-  if (!props.item.source) return ''
-  const p = assetForItem(props.dir, props.item.source.path)
-  return p
-})
+
+async function loadSeekPreview(sec: number): Promise<string | null> {
+  try {
+    const path = await api.videoPreviewFrame(props.collectionId, props.item.id, sec, {
+      width: 320,
+      live: false
+    })
+    return assetUrl(path)
+  } catch (e) {
+    console.warn('[seek-preview] failed', e)
+    return null
+  }
+}
 
 const editing = ref(false)
 const editTitle = ref('')
@@ -134,33 +142,42 @@ function commitEdit() {
   editing.value = false
 }
 
+function reportError(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error)
+  emit('error', message)
+}
+
 async function togglePlay() {
   if (props.item.type === 'label' || props.item.type === 'other') return
-  if (isMedia.value) {
-    if (active.value && playerActive.value) {
-      if (player.value.playing && !stage.value.blocked) {
-        await api.stagePause(props.collectionId)
-      } else if (stage.value.blocked) {
-        await api.stageResumeReveal(props.collectionId)
+  try {
+    if (isMedia.value) {
+      if (active.value && playerActive.value) {
+        if (player.value.playing && !stage.value.blocked) {
+          await api.stagePause(props.collectionId)
+        } else if (stage.value.blocked) {
+          await api.stageResumeReveal(props.collectionId)
+        } else {
+          await api.stageResume(props.collectionId)
+        }
       } else {
-        await api.stageResume(props.collectionId)
+        // Play/запуск трека — это в том числе «Показать»: сцена и проекторы
+        // должны снова стать видимыми, даже если коллекция была заглушена.
+        await api.stageShowItem(props.collectionId, props.item.id, {
+          autoplay: true,
+          reveal: true
+        })
       }
     } else {
-      // Play/запуск трека — это в том числе «Показать»: сцена и проекторы
-      // должны снова стать видимыми, даже если коллекция была заглушена.
-      await api.stageShowItem(props.collectionId, props.item.id, {
-        autoplay: true,
-        reveal: true
-      })
+      if (active.value) await api.stageClose(props.collectionId)
+      else
+        await api.stageShowItem(props.collectionId, props.item.id, {
+          autoplay: true,
+          page: localPage.value,
+          reveal: true
+        })
     }
-  } else {
-    if (active.value) await api.stageClose(props.collectionId)
-    else
-      await api.stageShowItem(props.collectionId, props.item.id, {
-        autoplay: true,
-        page: localPage.value,
-        reveal: true
-      })
+  } catch (e) {
+    reportError(e)
   }
 }
 
@@ -195,22 +212,40 @@ async function showMedia(reveal = true) {
   }
 }
 
-async function fade(direction: 'in' | 'out') {
-  if (direction === 'out') {
-    // Обычный Fade out: плавное затухание и пауза, без заглушения.
-    if (!active.value) await showMedia(true)
-    await api.playerFade(props.collectionId, 'out', true, false)
-    return
+async function safeShowMedia(reveal = true) {
+  try {
+    await showMedia(reveal)
+    return true
+  } catch (e) {
+    reportError(e)
+    return false
   }
-  if (!active.value) await showMedia(true)
-  if (stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
-  await api.playerFade(props.collectionId, 'in', false, false)
+}
+
+async function fade(direction: 'in' | 'out') {
+  try {
+    if (direction === 'out') {
+      // Обычный Fade out: плавное затухание и пауза, без заглушения.
+      if (!active.value && !(await safeShowMedia(true))) return
+      await api.playerFade(props.collectionId, 'out', true, false)
+      return
+    }
+    if (!active.value && !(await safeShowMedia(true))) return
+    if (stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
+    await api.playerFade(props.collectionId, 'in', false, false)
+  } catch (e) {
+    reportError(e)
+  }
 }
 
 async function fadeOutPauseBlock() {
-  // Новая кнопка: Fade out + пауза + заглушение сцены одним действием.
-  if (!active.value) await showMedia(true)
-  await api.playerFadePauseBlock(props.collectionId)
+  try {
+    // Новая кнопка: Fade out + пауза + заглушение сцены одним действием.
+    if (!active.value && !(await safeShowMedia(true))) return
+    await api.playerFadePauseBlock(props.collectionId)
+  } catch (e) {
+    reportError(e)
+  }
 }
 
 async function closeStage() {
@@ -218,14 +253,18 @@ async function closeStage() {
 }
 
 async function onSeek(sec: number) {
-  if (active.value && playerActive.value) {
-    await api.stageSeek(props.collectionId, sec)
-  } else {
-    await api.stageShowItem(props.collectionId, props.item.id, {
-      autoplay: true,
-      start: sec,
-      reveal: true
-    })
+  try {
+    if (active.value && playerActive.value) {
+      await api.stageSeek(props.collectionId, sec)
+    } else {
+      await api.stageShowItem(props.collectionId, props.item.id, {
+        autoplay: true,
+        start: sec,
+        reveal: true
+      })
+    }
+  } catch (e) {
+    reportError(e)
   }
 }
 
@@ -387,20 +426,12 @@ function onHeaderClick(e: MouseEvent) {
       </div>
 
       <template v-if="item.type === 'audio' || item.type === 'video'">
-        <div v-if="item.type === 'video'" class="video-preview-row">
-          <div class="video-preview-box">
-            <VideoPreview
-              :collection-id="collectionId"
-              :item-id="item.id"
-              :poster="item.thumb ? assetForItem(dir, item.thumb) : null"
-            />
-          </div>
-        </div>
         <div class="media-row">
           <WaveformSeek
             :duration="duration"
             :position="position"
             :peaks="peaks"
+            :preview-loader="item.type === 'video' && !missing ? loadSeekPreview : null"
             @seek="onSeek"
           />
         </div>
@@ -461,54 +492,36 @@ function onHeaderClick(e: MouseEvent) {
       </template>
 
       <template v-else-if="item.type === 'image'">
-        <div class="preview-row">
-          <div class="image-preview">
-            <img :src="thumbUrl || originalUrl" :alt="item.title" />
-          </div>
-          <div class="preview-actions">
-            <button class="btn small primary" @click="togglePlay">
-              {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
-            </button>
-            <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
-          </div>
+        <div class="preview-actions">
+          <button class="btn small primary" @click="togglePlay">
+            {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
+          </button>
+          <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
         </div>
       </template>
 
       <template v-else-if="item.type === 'presentation'">
-        <div class="preview-row">
-          <div class="image-preview pdf-preview" @click="openPages" title="Открыть все страницы">
-            <PdfPageThumb
-              v-if="active && displayPage"
-              :collectionId="collectionId"
-              :itemId="item.id"
-              :page="displayPage"
-              :width="320"
+        <div class="preview-actions">
+          <div class="pdf-controls">
+            <button class="btn small" :disabled="displayPage <= 1" @click="setPage(displayPage - 1)">◀</button>
+            <input
+              class="page-input"
+              type="number"
+              :min="1"
+              :max="pagesCount"
+              :value="displayPage"
+              @change="e => setPage(Number((e.target as HTMLInputElement).value))"
             />
-            <img v-else-if="thumbUrl" :src="thumbUrl" alt="" />
-            <span v-else class="muted">PDF</span>
-          </div>
-          <div class="preview-actions">
-            <div class="pdf-controls">
-              <button class="btn small" :disabled="displayPage <= 1" @click="setPage(displayPage - 1)">◀</button>
-              <input
-                class="page-input"
-                type="number"
-                :min="1"
-                :max="pagesCount"
-                :value="displayPage"
-                @change="e => setPage(Number((e.target as HTMLInputElement).value))"
-              />
-              <span class="muted">/ {{ pagesCount }}</span>
-              <button class="btn small" :disabled="displayPage >= pagesCount" @click="setPage(displayPage + 1)">▶</button>
-              <button class="btn small ghost" title="Все страницы" @click="openPages">
-                <img class="btn-icon" :src="pagesIcon" alt="" /> Страницы
-              </button>
-            </div>
-            <button class="btn small primary" @click="togglePlay">
-              {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
+            <span class="muted">/ {{ pagesCount }}</span>
+            <button class="btn small" :disabled="displayPage >= pagesCount" @click="setPage(displayPage + 1)">▶</button>
+            <button class="btn small ghost" title="Все страницы" @click="openPages">
+              <img class="btn-icon" :src="pagesIcon" alt="" /> Страницы
             </button>
-            <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
           </div>
+          <button class="btn small primary" @click="togglePlay">
+            {{ active ? 'Скрыть с проектора' : 'Показать на проекторе' }}
+          </button>
+          <button class="btn small ghost" v-if="active" @click="closeStage">Стоп</button>
         </div>
         <Teleport to="body">
           <div v-if="pagesOpen" class="modal-backdrop" @click.self="pagesOpen = false">
@@ -707,19 +720,6 @@ function onHeaderClick(e: MouseEvent) {
   display: flex;
   align-items: center;
 }
-.video-preview-row {
-  display: flex;
-  align-items: center;
-}
-.video-preview-box {
-  width: 240px;
-  max-width: 100%;
-  aspect-ratio: 16 / 9;
-  border-radius: 8px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  background: #000;
-}
 .controls-row {
   display: flex;
   flex-wrap: wrap;
@@ -735,28 +735,6 @@ function onHeaderClick(e: MouseEvent) {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-}
-.preview-row {
-  display: flex;
-  gap: 14px;
-  align-items: flex-start;
-}
-.image-preview {
-  width: 180px;
-  aspect-ratio: 16 / 9;
-  border-radius: 8px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  background: #000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-.image-preview img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
 }
 .preview-actions {
   display: flex;

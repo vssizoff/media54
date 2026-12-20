@@ -611,7 +611,19 @@ fn collection_save(
     for item in &mut collection.items {
         item.volume = item.volume.clamp(0.0, 2.0);
     }
+    let previous = {
+        let map = state.collections.lock().unwrap();
+        if let Some(old) = map.get(&collection.id) {
+            Some(old.clone())
+        } else {
+            let dir = store::collection_dir(&state.data_dir, &collection.id);
+            store::read_collection_dir(&dir).ok()
+        }
+    };
     store::write_collection(&state.data_dir, &collection)?;
+    if let Some(old) = previous {
+        store::cleanup_removed_items(&state.data_dir, &old, &collection);
+    }
     state
         .collections
         .lock()
@@ -742,22 +754,71 @@ async fn ensure_waveform(
     res
 }
 
+/// Возвращает путь к JPEG-кадру видео для hover-превью seek или живого
+/// превью сцены в правой панели. Кадр извлекается через внешний ffmpeg
+/// (без `<video>`/GStreamer/libmpv — чтобы не ломать AppImage).
 #[tauri::command]
-fn ensure_pdf_page(
+async fn video_preview_frame(
     app: AppHandle,
-    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+    sec: f64,
+    width: Option<u32>,
+    live: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let collection = store::ensure_loaded(&state, &collection_id)?;
+        let item = collection
+            .item(&item_id)
+            .ok_or_else(|| "item not found".to_string())?;
+        if item.kind != "video" {
+            return Err("Предпросмотр кадра доступен только для видео".into());
+        }
+        let dir = store::collection_dir(&state.data_dir, &collection_id);
+        let src = item
+            .source
+            .as_ref()
+            .ok_or_else(|| "item has no source".to_string())?;
+        let media = store::resolve_item_path(&dir, src);
+        if !media.is_file() {
+            return Err(format!("Файл не найден: {}", media.display()));
+        }
+        let path = media::video_preview_frame(
+            &app,
+            &dir,
+            &item.id,
+            &media,
+            sec,
+            width.unwrap_or(320),
+            live.unwrap_or(false),
+        )?;
+        Ok::<String, String>(path.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ensure_pdf_page(
+    app: AppHandle,
     collection_id: String,
     item_id: String,
     page: u32,
     width: u32,
 ) -> Result<String, String> {
-    let collection = store::ensure_loaded(&state, &collection_id)?;
-    let item = collection
-        .item(&item_id)
-        .ok_or_else(|| "item not found".to_string())?;
-    let dir = store::collection_dir(&state.data_dir, &collection_id);
-    let p = media::ensure_pdf_page(&app, &dir, item, page, width.clamp(160, 3840))?;
-    Ok(p.to_string_lossy().to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let collection = store::ensure_loaded(&state, &collection_id)?;
+        let item = collection
+            .item(&item_id)
+            .ok_or_else(|| "item not found".to_string())?;
+        let dir = store::collection_dir(&state.data_dir, &collection_id);
+        let p = media::ensure_pdf_page(&app, &dir, item, page, width.clamp(160, 3840))?;
+        Ok::<String, String>(p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -835,9 +896,36 @@ fn player_get_state(state: State<AppState>, collection_id: Option<String>) -> Pl
 }
 
 #[tauri::command]
-fn stage_show_item(
+async fn stage_show_item(
     app: AppHandle,
-    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+    autoplay: Option<bool>,
+    start: Option<f64>,
+    page: Option<u32>,
+    reveal: Option<bool>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        stage_show_item_impl(
+            &app,
+            &state,
+            collection_id,
+            item_id,
+            autoplay,
+            start,
+            page,
+            reveal,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_show_item_impl(
+    app: &AppHandle,
+    state: &AppState,
     collection_id: String,
     item_id: String,
     autoplay: Option<bool>,
@@ -924,6 +1012,7 @@ fn stage_show_item(
     match item.kind.as_str() {
         "video" | "audio" => {
             let effective = current_effective(&state, &collection_id, &item_id);
+            let limiter = collection.limiter;
             new_stage.playing = autoplay;
             state
                 .stages
@@ -937,6 +1026,7 @@ fn stage_show_item(
                 collection_id.clone(),
                 item_id,
                 item.kind == "video",
+                limiter,
                 new_stage.path.clone().unwrap(),
                 start,
                 autoplay,
@@ -1036,14 +1126,14 @@ fn stage_set_page_impl(
 }
 
 #[tauri::command]
-fn stage_set_page(
-    app: AppHandle,
-    state: State<AppState>,
-    collection_id: String,
-    page: u32,
-) -> Result<(), String> {
-    set_active_collection(&state, &collection_id);
-    stage_set_page_impl(&app, &state, &collection_id, page)
+async fn stage_set_page(app: AppHandle, collection_id: String, page: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        set_active_collection(&state, &collection_id);
+        stage_set_page_impl(&app, &state, &collection_id, page)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1239,6 +1329,32 @@ fn player_set_track_volume(
 }
 
 #[tauri::command]
+fn player_set_limiter(
+    state: State<AppState>,
+    collection_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    {
+        let mut map = state.collections.lock().unwrap();
+        if !map.contains_key(&collection_id) {
+            let dir = store::collection_dir(&state.data_dir, &collection_id);
+            let loaded = store::read_collection_dir(&dir)?;
+            map.insert(loaded.id.clone(), loaded);
+        }
+        let col = map
+            .get_mut(&collection_id)
+            .ok_or_else(|| "collection not loaded".to_string())?;
+        col.limiter = enabled;
+        col.updated_at = model::now_ms();
+    }
+    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
+    if let Some(rt) = runtime {
+        rt.apply_limiter(enabled)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn player_set_master_volume(
     app: AppHandle,
     state: State<AppState>,
@@ -1314,8 +1430,7 @@ fn player_fade(
             } else {
                 1.0 - (1.0 - t) * (1.0 - t)
             };
-            let v = from + (to - from) * if direction2 == "in" { t } else { t };
-            let _ = eased;
+            let v = from + (to - from) * eased;
             let _ = rt2.set_property("volume", json!((v * 100.0).clamp(0.0, 200.0)));
             std::thread::sleep(delay);
         }
@@ -1414,6 +1529,15 @@ fn open_workspace_window(app: AppHandle, collection_id: String) -> Result<(), St
 }
 
 #[tauri::command]
+fn preview_set_always_on_top(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let win = app
+        .get_webview_window("preview")
+        .ok_or_else(|| "Окно Preview не открыто".to_string())?;
+    win.set_always_on_top(enabled).map_err(|e| e.to_string())?;
+    Ok(enabled)
+}
+
+#[tauri::command]
 fn preview_toggle(app: AppHandle) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("preview") {
         let visible = win.is_visible().unwrap_or(false);
@@ -1441,9 +1565,22 @@ fn preview_toggle(app: AppHandle) -> Result<bool, String> {
 /// дисплее. Проекторы разных коллекций независимы; повторный вызов для той же
 /// пары (коллекция, дисплей) фокусирует уже открытое окно.
 #[tauri::command]
-fn open_projector_window(
+async fn open_projector_window(
     app: AppHandle,
-    state: State<AppState>,
+    collection_id: String,
+    index: usize,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        open_projector_window_impl(&app, &state, collection_id, index)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn open_projector_window_impl(
+    app: &AppHandle,
+    state: &AppState,
     collection_id: String,
     index: usize,
 ) -> Result<(), String> {
@@ -1490,6 +1627,40 @@ fn open_projector_window(
     Ok(())
 }
 
+/// Проверяет наличие внешних утилит и Qt-helper'а для понятного баннера в UI.
+#[tauri::command]
+async fn check_runtime(app: AppHandle) -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(move || check_runtime_impl(&app))
+        .await
+        .unwrap_or_default()
+}
+
+fn check_runtime_impl(app: &AppHandle) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (tool, flag) in [
+        ("mpv", "--version"),
+        ("ffmpeg", "-version"),
+        ("ffprobe", "-version"),
+        ("pdftoppm", "-v"),
+        ("pdfinfo", "-v"),
+    ] {
+        let ok = Command::new(runtime_binary(tool))
+            .arg(flag)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok();
+        if !ok {
+            missing.push(tool.to_string());
+        }
+    }
+    if !projector_helper_path(app).is_file() {
+        missing.push(PROJECTOR_HELPER_NAME.to_string());
+    }
+    missing
+}
+
 /// Останавливает все master/проекторные mpv и закрывает Qt-окна при выходе.
 fn shutdown(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
@@ -1508,11 +1679,18 @@ pub fn run() {
                 .unwrap_or_else(|_| PathBuf::from(".").join("media54-data"));
             fs::create_dir_all(&data_dir)?;
             fs::create_dir_all(store::collections_root(&data_dir))?;
+            let migrated = store::migrate_legacy(app.handle(), &data_dir);
             let state = AppState::new(data_dir.clone());
             let initial = store::load_all_from_disk(&data_dir);
             *state.collections.lock().unwrap() = initial;
-            store::migrate_legacy(app.handle(), &data_dir);
             app.manage(state);
+            // Тяжёлые ffprobe/ffmpeg для legacy-коллекций не блокируют старт.
+            for id in migrated {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    media::repair_collection_assets(handle, id);
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1525,6 +1703,7 @@ pub fn run() {
             import_files,
             ensure_waveform,
             ensure_pdf_page,
+            video_preview_frame,
             collection_export_archive,
             collection_import_archive,
             list_monitors,
@@ -1541,11 +1720,14 @@ pub fn run() {
             stage_close,
             player_set_track_volume,
             player_set_master_volume,
+            player_set_limiter,
             player_fade,
             player_fade_pause_block,
             open_workspace_window,
             preview_toggle,
-            open_projector_window
+            preview_set_always_on_top,
+            open_projector_window,
+            check_runtime
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

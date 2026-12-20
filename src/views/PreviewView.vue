@@ -21,6 +21,15 @@ import presentationIcon from '../assets/presentation.svg'
 import otherIcon from '../assets/other.svg'
 
 const pdfPreview = ref('')
+const pinned = ref(true)
+
+async function togglePin() {
+  try {
+    pinned.value = await api.previewSetAlwaysOnTop(!pinned.value)
+  } catch (e) {
+    console.warn('[preview] pin toggle failed', e)
+  }
+}
 
 const previewStage = computed(() => {
   const cid = appState.previewCollectionId
@@ -142,6 +151,14 @@ async function hidePreview() {
         {{ previewStage.active ? previewStage.title : 'Media54 Preview' }}
       </span>
       <span class="preview-status">{{ statusText }}</span>
+      <button
+        class="preview-hide preview-pin"
+        :class="{ active: pinned }"
+        :title="pinned ? 'Снять закрепление поверх окон' : 'Закрепить поверх всех окон'"
+        @click="togglePin"
+      >
+        📌
+      </button>
       <button class="preview-hide" title="Скрыть окно Preview" @click="hidePreview">✕</button>
     </footer>
     <div v-if="playerActiveHere" class="preview-progress">
@@ -245,6 +262,15 @@ async function hidePreview() {
 .preview-hide:hover {
   background: rgba(255, 255, 255, 0.12);
   color: var(--text);
+}
+.preview-pin {
+  font-size: 9px;
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+.preview-pin.active {
+  opacity: 1;
+  filter: none;
 }
 .preview-progress {
   position: absolute;

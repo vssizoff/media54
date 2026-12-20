@@ -27,7 +27,7 @@ import {
   waveformCache,
   waveformKey
 } from '../state'
-import type { Collection, LoadResult, Track } from '../types'
+import type { Collection, ImportProgress, LoadResult, Track } from '../types'
 import TrackCard from '../components/TrackCard.vue'
 import ImportDialog from '../components/ImportDialog.vue'
 import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
@@ -149,7 +149,76 @@ function onExternalCollectionChanged(e: Event) {
 /* ------------------------------ Модалки -------------------------------- */
 const importDialog = ref<{ paths: string[]; insertAfterIndex: number | null } | null>(null)
 const importBusy = ref(false)
-const importProgress = ref<{ done: number; total: number } | null>(null)
+const importProgress = ref<ImportProgress | null>(null)
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б'
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`
+}
+
+function importPhaseLabel(phase?: string): string {
+  switch (phase) {
+    case 'copy':
+      return 'Копирование'
+    case 'pages':
+      return 'Разбиение на страницы'
+    case 'probe':
+      return 'Анализ файла'
+    case 'thumb':
+      return 'Превью'
+    case 'done':
+      return 'Готово'
+    default:
+      return 'Импорт'
+  }
+}
+
+function importStatusDetail(p: ImportProgress): string {
+  const fileTotal = p.fileTotal || p.total || 1
+  const fileIndex = p.fileIndex || p.done || 1
+  const file = p.file ? `: ${p.file}` : ''
+  if (p.phase === 'copy' && p.bytesTotal) {
+    const percent = Math.min(100, Math.round(((p.bytesDone || 0) / p.bytesTotal) * 100))
+    return `${importPhaseLabel(p.phase)} ${fileIndex}/${fileTotal}${file} — ${percent}% (${formatBytes(
+      p.bytesDone || 0
+    )} / ${formatBytes(p.bytesTotal)})`
+  }
+  if (p.phase === 'pages' && p.pageTotal) {
+    return `${importPhaseLabel(p.phase)} ${fileIndex}/${fileTotal}${file} — ${p.pageDone || 0}/${
+      p.pageTotal
+    } стр.`
+  }
+  if (p.phase === 'done') {
+    return `Готово ${fileIndex}/${fileTotal}${file}`
+  }
+  return `${importPhaseLabel(p.phase)} ${fileIndex}/${fileTotal}${file}`
+}
+
+function importOverallPercent(p: ImportProgress): number {
+  const fileTotal = p.fileTotal || p.total || 1
+  const fileIndex = p.fileIndex || p.done || 1
+  let within = 0
+  if (p.phase === 'copy' && p.bytesTotal) {
+    within = ((p.bytesDone || 0) / p.bytesTotal) * 0.7
+  } else if (p.phase === 'probe') {
+    within = 0.7
+  } else if (p.phase === 'pages' && p.pageTotal) {
+    within = 0.7 + ((p.pageDone || 0) / p.pageTotal) * 0.25
+  } else if (p.phase === 'thumb') {
+    within = 0.95
+  } else if (p.phase === 'done') {
+    within = 1
+  }
+  const finished = Math.max(0, fileIndex - 1) + within
+  return Math.max(0, Math.min(100, Math.round((finished / fileTotal) * 100)))
+}
 const deleteConfirm = ref<{ ids: string[] } | null>(null)
 const renameTarget = ref<{ id: string; value: string } | null>(null)
 /** Контекстное меню: координаты и id трека (null — клик по пустому месту). */
@@ -283,7 +352,16 @@ async function pickFiles(insertAfterIndex: number | null) {
 async function runImport(paths: string[], mode: 'copy' | 'reference', insertAfterIndex: number | null) {
   if (!collection.value) return
   importBusy.value = true
-  importProgress.value = { done: 0, total: paths.length }
+  importProgress.value = {
+    collectionId: props.collectionId,
+    done: 0,
+    total: paths.length,
+    fileIndex: 1,
+    fileTotal: paths.length,
+    phase: 'copy',
+    bytesDone: 0,
+    bytesTotal: 0
+  }
   const beforeIds = new Set(collection.value.items.map(i => i.id))
   try {
     await api.importFiles(props.collectionId, paths, mode, props.windowLabel)
@@ -502,6 +580,16 @@ function onMasterVolume(value: number) {
   scheduleSave()
   api.setMasterVolume(props.collectionId, value).catch(e => {
     console.warn('[volume] master failed', e)
+  })
+}
+
+function onToggleLimiter() {
+  if (!collection.value) return
+  const enabled = collection.value.limiter === false
+  collection.value.limiter = enabled
+  scheduleSave()
+  api.setLimiter(props.collectionId, enabled).catch(e => {
+    flash(`Не удалось переключить limiter: ${e}`)
   })
 }
 
@@ -734,9 +822,9 @@ function onBeforeUnload() {
 }
 
 function onImportProgressEvent(e: Event) {
-  const detail = (e as CustomEvent).detail as { collectionId: string; done: number; total: number }
+  const detail = (e as CustomEvent).detail as ImportProgress
   if (detail?.collectionId === props.collectionId) {
-    importProgress.value = { done: detail.done, total: detail.total }
+    importProgress.value = detail
   }
 }
 
@@ -783,9 +871,22 @@ onBeforeUnmount(() => {
           <span class="muted item-count">Треков: {{ collection.items.length }}</span>
         </div>
         <div class="toolbar-actions">
-          <span v-if="importBusy" class="import-status">
-            Импорт… {{ importProgress ? `${importProgress.done}/${importProgress.total}` : '' }}
-          </span>
+          <div v-if="importBusy" class="import-status">
+            <div class="import-status-row">
+              <span class="import-status-text">
+                {{ importProgress ? importStatusDetail(importProgress) : 'Импорт…' }}
+              </span>
+              <span v-if="importProgress" class="import-status-percent">
+                {{ importOverallPercent(importProgress) }}%
+              </span>
+            </div>
+            <div class="import-progress-bar">
+              <div
+                class="import-progress-fill"
+                :style="{ width: `${importProgress ? importOverallPercent(importProgress) : 0}%` }"
+              />
+            </div>
+          </div>
           <button
             v-if="selected.size"
             class="btn small danger"
@@ -842,6 +943,7 @@ onBeforeUnmount(() => {
                 @volume="value => onTrackVolume(item, value)"
                 @delete="requestDelete([item.id])"
                 @contextmenu="e => openContextMenu(e, item)"
+                @error="flash"
               />
             </div>
           </TransitionGroup>
@@ -871,10 +973,11 @@ onBeforeUnmount(() => {
                   <span>Заглушено</span>
                 </div>
                 <img
-                  v-else-if="stage.thumbPath"
-                  :src="assetUrl(stage.thumbPath)"
+                  v-else-if="stage.kind === 'image' && stage.path"
+                  :src="assetUrl(stage.path)"
                   alt=""
                 />
+                <img v-else-if="stage.thumbPath" :src="assetUrl(stage.thumbPath)" alt="" />
                 <img v-else :src="stageIcon" class="stage-fallback-icon" alt="" />
               </template>
               <div v-else class="stage-empty">
@@ -976,9 +1079,18 @@ onBeforeUnmount(() => {
                 :active="activeHere && activePlayerHere"
                 :volume="player.effectiveVolume"
               />
-              <span class="limiter-badge" title="Soft-limiter alimiter активен всегда">
+              <button
+                class="limiter-badge"
+                :class="{ off: collection.limiter === false }"
+                :title="
+                  collection.limiter === false
+                    ? 'Включить soft-limiter alimiter'
+                    : 'Выключить soft-limiter alimiter'
+                "
+                @click="onToggleLimiter"
+              >
                 limiter {{ collection.limiter === false ? 'off' : 'on' }}
-              </span>
+              </button>
             </div>
             <div class="fade-row">
               <button
@@ -1144,9 +1256,44 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .import-status {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 220px;
+  max-width: 420px;
   font-size: 12px;
   color: var(--accent);
   font-variant-numeric: tabular-nums;
+}
+.import-status-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.import-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.import-status-percent {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+.import-progress-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+.import-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.12s linear;
 }
 .panel-columns {
   flex: 1;
@@ -1382,6 +1529,16 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(124, 227, 167, 0.35);
   border-radius: 999px;
   padding: 2px 7px;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+.limiter-badge:hover {
+  background: rgba(124, 227, 167, 0.12);
+}
+.limiter-badge.off {
+  color: var(--muted);
+  border-color: var(--border);
 }
 .fade-row {
   display: flex;

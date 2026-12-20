@@ -6,12 +6,12 @@
 //! Здесь же реализована одноразовая миграция старых коллекций Electron из
 //! `~/.media54/<n>/collection.json` (без копирования больших файлов).
 
-use crate::model::{Collection, CollectionSummary, Item, LoadResult, MediaMeta, Source};
+use crate::model::{Collection, CollectionSummary, Item, LoadResult, Source};
 use crate::AppState;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
 pub fn collections_root(data_dir: &Path) -> PathBuf {
@@ -178,6 +178,74 @@ pub fn allow_file(app: &AppHandle, path: &Path) {
     let _ = app.asset_protocol_scope().allow_file(path);
 }
 
+/// Безопасный относительный путь внутри папки коллекции (без `..`/корней).
+pub fn is_safe_relative(path: &str) -> bool {
+    let p = Path::new(path);
+    !path.is_empty()
+        && !p.is_absolute()
+        && p.components()
+            .all(|component| matches!(component, Component::Normal(_)))
+}
+
+/// Удаляет скопированные файлы, превью, waveform и страницы PDF для
+/// элементов, которых больше нет в коллекции. Reference-файлы не трогаем.
+pub fn cleanup_removed_items(data_dir: &Path, old: &Collection, new: &Collection) {
+    let dir = collection_dir(data_dir, &old.id);
+    let new_ids: HashSet<&str> = new.items.iter().map(|item| item.id.as_str()).collect();
+    let mut protected: HashSet<String> = HashSet::new();
+    for item in &new.items {
+        if let Some(src) = &item.source {
+            if src.kind == "copy" {
+                protected.insert(src.path.clone());
+            }
+        }
+        if let Some(thumb) = &item.thumb {
+            if !Path::new(thumb).is_absolute() {
+                protected.insert(thumb.clone());
+            }
+        }
+        if let Some(waveform) = &item.waveform {
+            if !Path::new(waveform).is_absolute() {
+                protected.insert(waveform.clone());
+            }
+        }
+    }
+    for item in &old.items {
+        if new_ids.contains(item.id.as_str()) {
+            continue;
+        }
+        if let Some(src) = &item.source {
+            if src.kind == "copy" && is_safe_relative(&src.path) && !protected.contains(&src.path) {
+                let _ = fs::remove_file(dir.join(&src.path));
+            }
+        }
+        if let Some(thumb) = &item.thumb {
+            if !Path::new(thumb).is_absolute()
+                && is_safe_relative(thumb)
+                && !protected.contains(thumb)
+            {
+                let _ = fs::remove_file(dir.join(thumb));
+            }
+        }
+        if let Some(waveform) = &item.waveform {
+            if !Path::new(waveform).is_absolute()
+                && is_safe_relative(waveform)
+                && !protected.contains(waveform)
+            {
+                let _ = fs::remove_file(dir.join(waveform));
+            }
+        }
+        let pages = dir.join("pages").join(&item.id);
+        if pages.is_dir() {
+            let _ = fs::remove_dir_all(&pages);
+        }
+        let previews = dir.join("previews").join(&item.id);
+        if previews.is_dir() {
+            let _ = fs::remove_dir_all(&previews);
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct LegacyCollection {
     title: Option<String>,
@@ -195,25 +263,30 @@ struct LegacyItem {
 }
 
 /// Import old Electron collections from ~/.media54/<n>/collection.json as v2,
-/// referencing their existing files (no multi-GB copies).
-pub fn migrate_legacy(app: &AppHandle, data_dir: &Path) {
+/// referencing their existing files (no multi-GB copies). Возвращает id
+/// созданных коллекций, чтобы вызывающий код поставил генерацию превью,
+/// метаданных и waveform в фоновую очередь.
+pub fn migrate_legacy(app: &AppHandle, data_dir: &Path) -> Vec<String> {
+    let mut migrated = Vec::new();
     let marker = data_dir.join(".legacy-migrated");
     if marker.exists() {
-        return;
+        return migrated;
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
-    let Some(home) = home else { return };
+    let Some(home) = home else {
+        return migrated;
+    };
     let legacy_root = home.join(".media54");
     if !legacy_root.is_dir() {
         let _ = fs::create_dir_all(data_dir);
         let _ = fs::write(&marker, "1");
-        return;
+        return migrated;
     }
     let entries = match fs::read_dir(&legacy_root) {
         Ok(e) => e,
-        Err(_) => return,
+        Err(_) => return migrated,
     };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -281,24 +354,6 @@ pub fn migrate_legacy(app: &AppHandle, data_dir: &Path) {
                     let cnt = fs::read_dir(&p).map(|r| r.flatten().count()).unwrap_or(1) as u32;
                     item.pages = Some(cnt.max(1));
                 }
-            } else if p.exists() {
-                let dir = collection_dir(data_dir, &col.id);
-                let _ = fs::create_dir_all(&dir);
-                item.media = crate::media::probe_media(&p).ok().map(|m| MediaMeta {
-                    duration: m.duration,
-                    video_codec: m.video_codec.clone(),
-                    audio_codec: m.audio_codec.clone(),
-                    has_audio: m.has_audio,
-                    width: m.width,
-                    height: m.height,
-                });
-                if matches!(kind.as_str(), "video" | "image" | "presentation") {
-                    if let Ok(rel) = crate::media::generate_thumb_for_collection(
-                        app, data_dir, &col.id, &item.id, &p, &kind,
-                    ) {
-                        item.thumb = Some(rel);
-                    }
-                }
             }
             col.items.push(item);
         }
@@ -307,7 +362,9 @@ pub fn migrate_legacy(app: &AppHandle, data_dir: &Path) {
                 "collection:changed",
                 serde_json::json!({ "collectionId": col.id, "sourceWindow": null }),
             );
+            migrated.push(col.id.clone());
         }
     }
     let _ = fs::write(&marker, "1");
+    migrated
 }

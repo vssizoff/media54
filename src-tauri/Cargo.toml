@@ -1,6 +1,6 @@
 [package]
 name = "media54"
-version = "2.1.0"
+version = "3.0.0-2"
 description = "Media54 presenter"
 authors = ["media54"]
 edition = "2021"

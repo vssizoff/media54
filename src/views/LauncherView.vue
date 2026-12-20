@@ -14,7 +14,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { api, assetUrl } from '../api'
-import type { CollectionSummary } from '../types'
+import type { ArchiveProgress, CollectionSummary } from '../types'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 
 const emit = defineEmits<{
@@ -26,6 +26,7 @@ const search = ref('')
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
+const archiveProgress = ref<{ phase: string; done: number; total: number } | null>(null)
 
 /** Модалка ввода названия: создание или переименование коллекции. */
 const titleModal = ref<{ mode: 'create' | 'rename'; id?: string; value: string } | null>(null)
@@ -71,12 +72,20 @@ function onCollectionsChanged() {
   void load()
 }
 
+function onArchiveProgressEvent(e: Event) {
+  const detail = (e as CustomEvent).detail as ArchiveProgress | undefined
+  if (!detail) return
+  archiveProgress.value = { phase: detail.phase, done: detail.done, total: detail.total }
+}
+
 onMounted(() => {
   void load()
   window.addEventListener('media54:collections-changed', onCollectionsChanged)
+  window.addEventListener('media54:archive-progress', onArchiveProgressEvent)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('media54:collections-changed', onCollectionsChanged)
+  window.removeEventListener('media54:archive-progress', onArchiveProgressEvent)
 })
 
 function openCreate() {
@@ -138,11 +147,13 @@ async function confirmExport() {
     })
     if (!dest) return
     busy.value = true
+    archiveProgress.value = { phase: 'export', done: 0, total: 0 }
     await api.exportArchive(target.id, dest, include)
   } catch (e) {
     error.value = `Ошибка экспорта: ${e}`
   } finally {
     busy.value = false
+    archiveProgress.value = null
   }
 }
 
@@ -156,6 +167,7 @@ async function importArchive() {
     })
     if (!picked || Array.isArray(picked)) return
     busy.value = true
+    archiveProgress.value = { phase: 'import', done: 0, total: 0 }
     const res = await api.importArchive(picked)
     await load()
     emit('open', res.collection.id)
@@ -163,6 +175,7 @@ async function importArchive() {
     error.value = `Ошибка импорта архива: ${e}`
   } finally {
     busy.value = false
+    archiveProgress.value = null
   }
 }
 </script>
@@ -189,6 +202,11 @@ async function importArchive() {
         <button class="btn primary" :disabled="busy" @click="openCreate">+ Новая коллекция</button>
       </div>
     </header>
+
+    <div v-if="archiveProgress" class="archive-progress">
+      {{ archiveProgress.phase === 'export' ? 'Экспорт архива' : 'Импорт архива' }}:
+      {{ archiveProgress.done }} / {{ archiveProgress.total || '…' }}
+    </div>
 
     <div v-if="error" class="error-banner">
       <span>{{ error }}</span>
@@ -322,6 +340,13 @@ async function importArchive() {
 </template>
 
 <style scoped>
+.archive-progress {
+  padding: 7px 28px;
+  font-size: 12px;
+  color: var(--accent);
+  background: rgba(124, 211, 255, 0.08);
+  border-bottom: 1px solid var(--border);
+}
 .launcher {
   height: 100%;
   display: flex;

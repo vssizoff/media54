@@ -103,6 +103,22 @@ export interface ImportProgress {
   collectionId: string
   done: number
   total: number
+  fileIndex?: number
+  fileTotal?: number
+  phase?: 'copy' | 'probe' | 'pages' | 'thumb' | 'done' | string
+  file?: string
+  bytesDone?: number
+  bytesTotal?: number
+  pageDone?: number
+  pageTotal?: number
+}
+
+export interface ArchiveProgress {
+  collectionId?: string | null
+  phase: 'export' | 'import' | string
+  done: number
+  total: number
+  file?: string | null
 }
 
 export interface CollectionChanged {
