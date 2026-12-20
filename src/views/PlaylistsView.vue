@@ -5,13 +5,15 @@
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { api, onEvent } from '../api'
-import type { Playlist, PlaylistState, PlaylistSummary, PlaylistTrack } from '../types'
+import { showToast } from '../toast'
+import type { ArchiveProgress, Playlist, PlaylistState, PlaylistSummary, PlaylistTrack } from '../types'
 import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu.vue'
 
 import audioIcon from '../assets/audio.svg'
 import playIcon from '../assets/play.svg'
@@ -25,6 +27,7 @@ import renameIcon from '../assets/rename.svg'
 import removeIcon from '../assets/remove.svg'
 import nextIcon from '../assets/next.svg'
 import closeIcon from '../assets/close.svg'
+import exportIcon from '../assets/export.svg'
 
 const playlists = ref<PlaylistSummary[]>([])
 const selectedId = ref<string | null>(null)
@@ -34,6 +37,7 @@ const search = ref('')
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
+const archiveProgress = ref<{ phase: string; done: number; total: number } | null>(null)
 const seekDraft = ref<number | null>(null)
 
 const trackArea = ref<HTMLElement | null>(null)
@@ -45,6 +49,8 @@ let unlistenOsDrop: UnlistenFn | null = null
 
 const titleModal = ref<{ mode: 'create' | 'rename'; id?: string; value: string } | null>(null)
 const deleteTarget = ref<PlaylistSummary | null>(null)
+/** Контекстное меню карточки плейлиста (ПКМ). */
+const playlistMenu = ref<{ x: number; y: number; pl: PlaylistSummary } | null>(null)
 
 let unlisteners: Array<() => void> = []
 
@@ -326,6 +332,81 @@ async function syncPlayback() {
   }
 }
 
+function openPlaylistMenu(e: MouseEvent, pl: PlaylistSummary) {
+  playlistMenu.value = { x: e.clientX, y: e.clientY, pl }
+}
+
+const playlistMenuItems = computed<ContextMenuItem[]>(() => {
+  const menu = playlistMenu.value
+  if (!menu) return []
+  const pl = menu.pl
+  return [
+    { label: 'Открыть', icon: playIcon, action: () => void selectPlaylist(pl.id) },
+    { separator: true, label: '' },
+    {
+      label: 'Переименовать',
+      icon: renameIcon,
+      action: () => {
+        titleModal.value = { mode: 'rename', id: pl.id, value: pl.title }
+      }
+    },
+    { label: 'Экспорт архива', icon: exportIcon, action: () => void exportPlaylist(pl) },
+    { separator: true, label: '' },
+    { label: 'Удалить плейлист', icon: removeIcon, danger: true, action: () => (deleteTarget.value = pl) }
+  ]
+})
+
+function onArchiveProgressEvent(e: Event) {
+  const detail = (e as CustomEvent).detail as ArchiveProgress | undefined
+  if (!detail?.playlistId) return
+  if (detail.phase !== 'export' && detail.phase !== 'import') return
+  archiveProgress.value = { phase: detail.phase, done: detail.done, total: detail.total }
+}
+
+async function exportPlaylist(target: { id: string; title: string }) {
+  error.value = ''
+  try {
+    const dest = await saveDialog({
+      title: 'Экспорт плейлиста в архив',
+      defaultPath: `${target.title.replace(/[\\/:*?"<>|]+/g, '_')}.m54a.zip`,
+      filters: [{ name: 'Архив плейлиста Media54', extensions: ['m54a.zip', 'zip'] }]
+    })
+    if (!dest) return
+    busy.value = true
+    archiveProgress.value = { phase: 'export', done: 0, total: 0 }
+    await api.playlistExportArchive(target.id, dest)
+    showToast(`Плейлист «${target.title}» успешно экспортирован`)
+  } catch (e) {
+    error.value = `Ошибка экспорта: ${e}`
+  } finally {
+    busy.value = false
+    archiveProgress.value = null
+  }
+}
+
+async function importPlaylist() {
+  error.value = ''
+  try {
+    const picked = await openDialog({
+      title: 'Импорт архива плейлиста',
+      multiple: false,
+      filters: [{ name: 'Архив плейлиста Media54', extensions: ['m54a.zip', 'zip'] }]
+    })
+    if (!picked || Array.isArray(picked)) return
+    busy.value = true
+    archiveProgress.value = { phase: 'import', done: 0, total: 0 }
+    const pl = await api.playlistImportArchive(picked)
+    showToast(`Плейлист «${pl.title}» успешно импортирован`)
+    await loadPlaylists()
+    await selectPlaylist(pl.id)
+  } catch (e) {
+    error.value = `Ошибка импорта: ${e}`
+  } finally {
+    busy.value = false
+    archiveProgress.value = null
+  }
+}
+
 function openCreate() {
   titleModal.value = { mode: 'create', value: 'Новый плейлист' }
 }
@@ -584,11 +665,13 @@ onMounted(async () => {
     })
   ])
   unlisteners = offs
+  window.addEventListener('media54:archive-progress', onArchiveProgressEvent)
   await setupOsDrop()
   await loadPlaylists()
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('media54:archive-progress', onArchiveProgressEvent)
   document.body.classList.remove('drop-active')
   unlistenOsDrop?.()
   unlistenOsDrop = null
@@ -621,11 +704,19 @@ onBeforeUnmount(() => {
           placeholder="Поиск по плейлистам…"
           aria-label="Поиск плейлистов"
         />
+        <button class="btn" :disabled="busy" @click="importPlaylist">
+          Импорт архива
+        </button>
         <button class="btn primary" :disabled="busy" @click="openCreate">
           + Новый плейлист
         </button>
       </div>
     </header>
+
+    <div v-if="archiveProgress" class="archive-progress">
+      {{ archiveProgress.phase === 'export' ? 'Экспорт плейлиста' : 'Импорт плейлиста' }}:
+      {{ archiveProgress.done }} / {{ archiveProgress.total || '…' }}
+    </div>
 
     <div v-if="error" class="error-banner">
       <span>{{ error }}</span>
@@ -651,6 +742,7 @@ onBeforeUnmount(() => {
             }"
             :data-playlist-id="pl.id"
             @click="selectPlaylist(pl.id)"
+            @contextmenu.prevent.stop="openPlaylistMenu($event, pl)"
           >
             <div class="pl-card-icon"><Icon :src="playlistIcon" /></div>
             <div class="pl-card-info">
@@ -661,26 +753,6 @@ onBeforeUnmount(() => {
                   · {{ formatTime(pl.totalDuration) }}
                 </template>
               </p>
-            </div>
-            <div class="pl-card-actions">
-              <button
-                class="btn small ghost icon"
-                data-tip="Переименовать"
-                aria-label="Переименовать"
-                @click.stop="
-                  titleModal = { mode: 'rename', id: pl.id, value: pl.title }
-                "
-              >
-                <Icon :src="renameIcon" />
-              </button>
-              <button
-                class="btn small ghost icon danger-icon"
-                data-tip="Удалить плейлист"
-                aria-label="Удалить плейлист"
-                @click.stop="deleteTarget = pl"
-              >
-                <Icon :src="removeIcon" />
-              </button>
             </div>
           </article>
         </div>
@@ -708,6 +780,15 @@ onBeforeUnmount(() => {
                 @click="openRename"
               >
                 <Icon :src="renameIcon" />
+              </button>
+              <button
+                class="btn small ghost icon"
+                data-tip="Экспорт архива"
+                aria-label="Экспорт архива"
+                :disabled="busy"
+                @click="exportPlaylist(current)"
+              >
+                <Icon :src="exportIcon" />
               </button>
               <button
                 class="btn small ghost icon danger-icon"
@@ -935,10 +1016,18 @@ onBeforeUnmount(() => {
       </div>
     </Teleport>
 
+    <ContextMenu
+      v-if="playlistMenu"
+      :x="playlistMenu.x"
+      :y="playlistMenu.y"
+      :items="playlistMenuItems"
+      @close="playlistMenu = null"
+    />
+
     <ConfirmDialog
       :open="!!deleteTarget"
       title="Удалить плейлист?"
-      :message="`Плейлист «${deleteTarget?.title ?? ''}» будет удалён. Сами аудиофайлы останутся на диске.`"
+      :message="`Плейлист «${deleteTarget?.title ?? ''}» будет удалён. Внешние аудиофайлы останутся на диске, скопированные из архива — удалятся.`"
       confirm-label="Удалить"
       danger
       @confirm="confirmDelete"
@@ -1006,6 +1095,14 @@ onBeforeUnmount(() => {
 }
 .search {
   width: 220px;
+}
+.archive-progress {
+  padding: 7px 28px;
+  font-size: 12px;
+  color: var(--accent);
+  background: rgba(111, 227, 161, 0.08);
+  border-bottom: 1px solid var(--border);
+  flex: none;
 }
 .error-banner {
   display: flex;
@@ -1094,12 +1191,6 @@ onBeforeUnmount(() => {
 .pl-card-info p {
   margin: 2px 0 0;
   font-size: 11px;
-}
-.pl-card-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: none;
 }
 .pl-main {
   flex: 1;

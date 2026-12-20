@@ -116,6 +116,7 @@ export interface ImportProgress {
 
 export interface ArchiveProgress {
   collectionId?: string | null
+  playlistId?: string | null
   phase: 'export' | 'import' | string
   done: number
   total: number

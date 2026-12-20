@@ -920,6 +920,32 @@ async fn collection_export_archive(
 }
 
 #[tauri::command]
+async fn playlist_import_archive(app: AppHandle, zip_path: String) -> Result<Playlist, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        archive::import_playlist_archive_impl(&app2, &state, &zip_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn playlist_export_archive(
+    app: AppHandle,
+    playlist_id: String,
+    dest: String,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        archive::export_playlist_archive_impl(&app2, &state, &playlist_id, &dest)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn collection_import_archive(app: AppHandle, zip_path: String) -> Result<LoadResult, String> {
     let app2 = app.clone();
     let col = tauri::async_runtime::spawn_blocking(move || {
@@ -2054,6 +2080,8 @@ pub fn run() {
             playlist::playlist_load,
             playlist::playlist_rename,
             playlist::playlist_delete,
+            playlist_export_archive,
+            playlist_import_archive,
             playlist::playlist_add_tracks,
             playlist::playlist_remove_track,
             playlist::playlist_reorder,

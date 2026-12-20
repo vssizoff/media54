@@ -14,6 +14,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { api, assetUrl } from '../api'
+import { showToast } from '../toast'
 import type { ArchiveProgress, CollectionSummary } from '../types'
 import Icon from '../components/Icon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
@@ -213,6 +214,7 @@ async function confirmExport() {
     busy.value = true
     archiveProgress.value = { phase: 'export', done: 0, total: 0 }
     await api.exportArchive(target.id, dest, include)
+    showToast(`Коллекция «${target.title}» успешно экспортирована`)
   } catch (e) {
     error.value = `Ошибка экспорта: ${e}`
   } finally {
@@ -233,6 +235,7 @@ async function importArchive() {
     busy.value = true
     archiveProgress.value = { phase: 'import', done: 0, total: 0 }
     const res = await api.importArchive(picked)
+    showToast(`Коллекция «${res.collection.title}» успешно импортирована`)
     await load()
     emit('open', res.collection.id)
   } catch (e) {

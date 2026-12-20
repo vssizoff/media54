@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import WorkspaceWindow from './views/WorkspaceWindow.vue'
 import PreviewView from './views/PreviewView.vue'
+import ToastHost from './components/ToastHost.vue'
 
 const label = getCurrentWindow().label
 const kind = computed(() => {
@@ -19,4 +20,5 @@ const kind = computed(() => {
 <template>
   <PreviewView v-if="kind === 'preview'" />
   <WorkspaceWindow v-else :window-label="label" />
+  <ToastHost />
 </template>

@@ -181,6 +181,10 @@ export const api = {
     invoke<void>('playlist_fade_out_pause', { playlistId }),
   playlistSeek: (playlistId: string, sec: number) =>
     invoke<void>('playlist_seek', { playlistId, sec }),
+  playlistExportArchive: (playlistId: string, dest: string) =>
+    invoke<string>('playlist_export_archive', { playlistId, dest }),
+  playlistImportArchive: (zipPath: string) =>
+    invoke<Playlist>('playlist_import_archive', { zipPath }),
 
   openWorkspaceWindow: (collectionId: string) =>
     invoke<void>('open_workspace_window', { collectionId }),
