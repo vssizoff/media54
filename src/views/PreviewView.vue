@@ -12,7 +12,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { api, assetUrl } from '../api'
-import { appState, emptyPlayer, emptyStage } from '../state'
+import { appState, emptyPlayer, emptyStage, playerForItem } from '../state'
 
 import audioIcon from '../assets/audio.svg'
 import videoIcon from '../assets/video.svg'
@@ -38,7 +38,8 @@ const previewStage = computed(() => {
 
 const previewPlayer = computed(() => {
   const cid = previewStage.value.collectionId
-  return cid ? (appState.players[cid] ?? emptyPlayer(cid)) : emptyPlayer()
+  const iid = previewStage.value.itemId
+  return cid && iid ? playerForItem(cid, iid) : emptyPlayer(cid, iid)
 })
 
 /** Для PDF-презентации подгружаем (или берём из кэша) страницу шириной 640px. */

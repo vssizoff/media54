@@ -75,8 +75,13 @@ export const api = {
   listMonitors: () => invoke<MonitorInfo[]>('list_monitors'),
   stageGet: (collectionId?: string) =>
     invoke<StageState>('stage_get', collectionId ? { collectionId } : {}),
-  playerGetState: (collectionId?: string) =>
-    invoke<PlayerState>('player_get_state', collectionId ? { collectionId } : {}),
+  playerGetState: (collectionId?: string, itemId?: string) =>
+    invoke<PlayerState>('player_get_state', {
+      collectionId,
+      itemId
+    }),
+  playersGetStates: (collectionId: string) =>
+    invoke<PlayerState[]>('players_get_states', { collectionId }),
   stageShowItem: (
     collectionId: string,
     itemId: string,
@@ -104,6 +109,26 @@ export const api = {
     invoke<void>('stage_pause_and_block', { collectionId }),
   stageClose: (collectionId: string) => invoke<void>('stage_close', { collectionId }),
 
+  playerPlayItem: (
+    collectionId: string,
+    itemId: string,
+    options?: { start?: number; reveal?: boolean }
+  ) =>
+    invoke<void>('player_play_item', {
+      collectionId,
+      itemId,
+      start: options?.start,
+      reveal: options?.reveal
+    }),
+  playerPauseItem: (collectionId: string, itemId: string) =>
+    invoke<void>('player_pause_item', { collectionId, itemId }),
+  playerResumeItem: (collectionId: string, itemId: string, reveal = false) =>
+    invoke<void>('player_resume_item', { collectionId, itemId, reveal }),
+  playerSeekItem: (collectionId: string, itemId: string, sec: number) =>
+    invoke<void>('player_seek_item', { collectionId, itemId, sec }),
+  playerStopItem: (collectionId: string, itemId: string) =>
+    invoke<void>('player_stop_item', { collectionId, itemId }),
+
   setTrackVolume: (collectionId: string, itemId: string, volume: number) =>
     invoke<number>('player_set_track_volume', { collectionId, itemId, volume }),
   setMasterVolume: (collectionId: string, volume: number) =>
@@ -114,11 +139,18 @@ export const api = {
     collectionId: string,
     direction: 'in' | 'out',
     pauseAfter: boolean,
-    blockAfter = false
+    blockAfter = false,
+    itemId?: string
   ) =>
-    invoke<void>('player_fade', { collectionId, direction, pauseAfter, blockAfter }),
-  playerFadePauseBlock: (collectionId: string) =>
-    invoke<void>('player_fade_pause_block', { collectionId }),
+    invoke<void>('player_fade', {
+      collectionId,
+      direction,
+      pauseAfter,
+      blockAfter,
+      itemId
+    }),
+  playerFadePauseBlock: (collectionId: string, itemId?: string) =>
+    invoke<void>('player_fade_pause_block', { collectionId, itemId }),
 
   openWorkspaceWindow: (collectionId: string) =>
     invoke<void>('open_workspace_window', { collectionId }),

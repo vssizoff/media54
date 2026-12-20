@@ -23,10 +23,13 @@ export const emptyStage = (collectionId: string | null = null): StageState => ({
   blocked: false
 })
 
-export const emptyPlayer = (collectionId: string | null = null): PlayerState => ({
+export const emptyPlayer = (
+  collectionId: string | null = null,
+  itemId: string | null = null
+): PlayerState => ({
   active: false,
   collectionId,
-  itemId: null,
+  itemId,
   position: 0,
   duration: 0,
   paused: true,
@@ -36,20 +39,35 @@ export const emptyPlayer = (collectionId: string | null = null): PlayerState => 
 
 export const appState = reactive({
   stages: {} as Record<string, StageState>,
-  players: {} as Record<string, PlayerState>,
+  /** Активные плееры по коллекциям: collectionId -> itemId -> PlayerState. */
+  trackPlayers: {} as Record<string, Record<string, PlayerState>>,
   previewCollectionId: null as string | null,
   monitors: [] as MonitorInfo[],
   ready: false
 })
 
-/** Гарантирует наличие реактивных записей stage/player для коллекции. */
+/** Гарантирует наличие реактивных записей stage/players для коллекции. */
 export function ensureCollectionState(collectionId: string): void {
   if (!appState.stages[collectionId]) {
     appState.stages[collectionId] = emptyStage(collectionId)
   }
-  if (!appState.players[collectionId]) {
-    appState.players[collectionId] = emptyPlayer(collectionId)
+  if (!appState.trackPlayers[collectionId]) {
+    appState.trackPlayers[collectionId] = {}
   }
+}
+
+/** Состояние плеера конкретного трека (неактивное, если трек не играет). */
+export function playerForItem(collectionId: string, itemId: string): PlayerState {
+  return appState.trackPlayers[collectionId]?.[itemId] ?? emptyPlayer(collectionId, itemId)
+}
+
+/** Полностью заменяет карту активных плееров коллекции. */
+export function replaceTrackPlayers(collectionId: string, states: PlayerState[]): void {
+  const map: Record<string, PlayerState> = {}
+  for (const ps of states) {
+    if (ps.active && ps.itemId) map[ps.itemId] = ps
+  }
+  appState.trackPlayers[collectionId] = map
 }
 
 export const waveformCache = reactive<Record<string, number[]>>({})
@@ -99,8 +117,14 @@ export async function initAppEvents(): Promise<void> {
       }
     }),
     onEvent<PlayerState>('player:state', payload => {
-      if (payload.collectionId) {
-        appState.players[payload.collectionId] = payload
+      const cid = payload.collectionId
+      const iid = payload.itemId
+      if (!cid || !iid) return
+      if (!appState.trackPlayers[cid]) appState.trackPlayers[cid] = {}
+      if (payload.active) {
+        appState.trackPlayers[cid][iid] = payload
+      } else {
+        delete appState.trackPlayers[cid][iid]
       }
     }),
     onEvent('collections:changed', () => {
@@ -117,17 +141,12 @@ export async function initAppEvents(): Promise<void> {
     })
   ])
   try {
-    const [stage, player, monitors] = await Promise.all([
-      api.stageGet(),
-      api.playerGetState(),
-      api.listMonitors()
-    ])
+    const [stage, monitors] = await Promise.all([api.stageGet(), api.listMonitors()])
     if (stage?.collectionId) {
       appState.stages[stage.collectionId] = stage
       if (stage.active) appState.previewCollectionId = stage.collectionId
-    }
-    if (player?.collectionId) {
-      appState.players[player.collectionId] = player
+      const states = await api.playersGetStates(stage.collectionId)
+      replaceTrackPlayers(stage.collectionId, states || [])
     }
     appState.monitors = monitors || []
   } catch (e) {
@@ -147,9 +166,9 @@ export async function initAppEvents(): Promise<void> {
 export function resetStageLocal(collectionId?: string | null): void {
   if (collectionId) {
     appState.stages[collectionId] = emptyStage(collectionId)
-    appState.players[collectionId] = emptyPlayer(collectionId)
+    appState.trackPlayers[collectionId] = {}
   } else {
     appState.stages = {}
-    appState.players = {}
+    appState.trackPlayers = {}
   }
 }

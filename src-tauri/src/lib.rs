@@ -68,19 +68,76 @@ pub fn stage_for(state: &AppState, collection_id: &str) -> StageState {
         })
 }
 
-/// Текущее состояние плеера коллекции (или неактивное состояние с её id).
-pub fn player_state_for(state: &AppState, collection_id: &str) -> PlayerState {
+/// Текущее состояние плеера конкретного трека (или неактивное состояние).
+pub fn player_state_for(state: &AppState, collection_id: &str, item_id: &str) -> PlayerState {
     state
         .player_states
         .lock()
         .unwrap()
-        .get(collection_id)
+        .get(&mpv::player_key(collection_id, item_id))
         .cloned()
         .unwrap_or_else(|| PlayerState {
+            active: false,
             collection_id: Some(collection_id.to_string()),
+            item_id: Some(item_id.to_string()),
             paused: true,
             ..PlayerState::default()
         })
+}
+
+/// Активные плееры коллекции (для списка включённых треков в UI).
+pub fn collection_player_states(state: &AppState, collection_id: &str) -> Vec<PlayerState> {
+    state
+        .player_states
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|ps| {
+            ps.active && ps.collection_id.as_deref() == Some(collection_id) && ps.item_id.is_some()
+        })
+        .cloned()
+        .collect()
+}
+
+/// Возвращает runtime mpv конкретного трека.
+fn get_runtime(state: &AppState, collection_id: &str, item_id: &str) -> Option<Arc<PlayerRuntime>> {
+    state
+        .players
+        .lock()
+        .unwrap()
+        .get(&mpv::player_key(collection_id, item_id))
+        .cloned()
+}
+
+/// Возвращает все runtime mpv коллекции (для громкости/limiter).
+fn collection_runtimes(state: &AppState, collection_id: &str) -> Vec<Arc<PlayerRuntime>> {
+    let prefix = format!("{collection_id}\u{1f}");
+    state
+        .players
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(key, _)| key.starts_with(&prefix))
+        .map(|(_, runtime)| runtime.clone())
+        .collect()
+}
+
+/// Runtime трека, который сейчас показан на сцене (если это аудио/видео).
+fn stage_runtime(state: &AppState, collection_id: &str) -> Option<Arc<PlayerRuntime>> {
+    let stage = stage_for(state, collection_id);
+    if !stage.active {
+        return None;
+    }
+    let item_id = stage.item_id?;
+    get_runtime(state, collection_id, &item_id)
+}
+
+/// Является ли трек текущим видео-треком сцены (проектора)?
+fn is_stage_video(state: &AppState, collection_id: &str, item_id: &str) -> bool {
+    let stage = stage_for(state, collection_id);
+    stage.active
+        && stage.kind.as_deref() == Some("video")
+        && stage.item_id.as_deref() == Some(item_id)
 }
 
 fn set_active_collection(state: &AppState, collection_id: &str) {
@@ -506,11 +563,18 @@ fn current_effective(state: &AppState, collection_id: &str, item_id: &str) -> f6
     (track * col.master_volume.clamp(0.0, 2.0)).clamp(0.0, 2.0)
 }
 
-fn update_state_volume(app: &AppHandle, state: &AppState, collection_id: &str, effective: f64) {
-    if let Some(ps) = state.player_states.lock().unwrap().get_mut(collection_id) {
+fn update_state_volume(
+    app: &AppHandle,
+    state: &AppState,
+    collection_id: &str,
+    item_id: &str,
+    effective: f64,
+) {
+    let key = mpv::player_key(collection_id, item_id);
+    if let Some(ps) = state.player_states.lock().unwrap().get_mut(&key) {
         ps.effective_volume = effective;
     }
-    mpv::emit_player_state(app, state, collection_id);
+    mpv::emit_player_state(app, state, collection_id, item_id);
 }
 
 /// Ставит mpv на паузу/снимает с паузы и синхронизирует `player_state` и
@@ -529,21 +593,20 @@ fn set_paused_state(
         let _ = runtime.apply_effective_volume(effective);
     }
     let collection_id = runtime.collection_id.clone();
+    let item_id = runtime.item_id.clone();
+    let key = mpv::player_key(&collection_id, &item_id);
     {
         let mut map = state.player_states.lock().unwrap();
-        let ps = map
-            .entry(collection_id.clone())
-            .or_insert_with(|| PlayerState {
-                collection_id: Some(collection_id.clone()),
-                ..PlayerState::default()
-            });
+        let ps = map.entry(key).or_insert_with(|| PlayerState {
+            collection_id: Some(collection_id.clone()),
+            item_id: Some(item_id.clone()),
+            ..PlayerState::default()
+        });
         ps.active = true;
         ps.collection_id = Some(collection_id.clone());
+        ps.item_id = Some(item_id.clone());
         ps.paused = paused;
         ps.playing = !paused;
-        if ps.item_id.is_none() {
-            ps.item_id = Some(runtime.item_id.clone());
-        }
     }
     {
         let mut stages = state.stages.lock().unwrap();
@@ -553,7 +616,7 @@ fn set_paused_state(
             }
         }
     }
-    mpv::emit_player_state(app, state, &collection_id);
+    mpv::emit_player_state(app, state, &collection_id, &item_id);
     mpv::emit_stage_state(app, state, &collection_id);
 }
 
@@ -623,6 +686,12 @@ fn collection_save(
     store::write_collection(&state.data_dir, &collection)?;
     if let Some(old) = previous {
         store::cleanup_removed_items(&state.data_dir, &old, &collection);
+        for item in &old.items {
+            if collection.item(&item.id).is_none() {
+                mpv::stop_player(&state, &collection.id, &item.id);
+                mpv::emit_player_state(&app, &state, &collection.id, &item.id);
+            }
+        }
     }
     state
         .collections
@@ -679,9 +748,9 @@ fn collection_delete(app: AppHandle, state: State<AppState>, id: String) -> Resu
         let mut projectors = state.projectors.lock().unwrap();
         projectors.retain(|projector| projector.collection_id != id);
     }
+    mpv::stop_collection_players(&state, &id);
     state.collections.lock().unwrap().remove(&id);
     state.stages.lock().unwrap().remove(&id);
-    state.player_states.lock().unwrap().remove(&id);
     {
         let mut active = state.active_collection.lock().unwrap();
         if active.as_deref() == Some(id.as_str()) {
@@ -884,15 +953,28 @@ fn stage_get(state: State<AppState>, collection_id: Option<String>) -> StageStat
 }
 
 #[tauri::command]
-fn player_get_state(state: State<AppState>, collection_id: Option<String>) -> PlayerState {
-    if let Some(collection_id) = collection_id {
-        return player_state_for(&state, &collection_id);
+fn player_get_state(
+    state: State<AppState>,
+    collection_id: Option<String>,
+    item_id: Option<String>,
+) -> PlayerState {
+    let collection_id = collection_id.or_else(|| state.active_collection.lock().unwrap().clone());
+    let Some(collection_id) = collection_id else {
+        return PlayerState::default();
+    };
+    if let Some(item_id) = item_id {
+        return player_state_for(&state, &collection_id, &item_id);
     }
-    let active = state.active_collection.lock().unwrap().clone();
-    if let Some(collection_id) = active {
-        return player_state_for(&state, &collection_id);
+    if let Some(runtime) = stage_runtime(&state, &collection_id) {
+        return player_state_for(&state, &collection_id, &runtime.item_id);
     }
     PlayerState::default()
+}
+
+/// Возвращает состояния всех включённых (активных) плееров коллекции.
+#[tauri::command]
+fn players_get_states(state: State<AppState>, collection_id: String) -> Vec<PlayerState> {
+    collection_player_states(&state, &collection_id)
 }
 
 #[tauri::command]
@@ -963,9 +1045,10 @@ fn stage_show_item_impl(
     }
     store::allow_file(&app, &media_path);
 
+    // Смена сцены не останавливает остальные параллельно играющие треки:
+    // проектор занимает только один видео-трек, прежний продолжает играть
+    // звуком (его mpv остаётся запущенным, но без вывода на проектор).
     stop_projector_video(&state, &collection_id, None);
-    mpv::stop_player(&state, &collection_id);
-    mpv::emit_player_state(&app, &state, &collection_id);
     set_active_collection(&state, &collection_id);
 
     let thumb_path = item.thumb.as_ref().and_then(|t| {
@@ -1024,7 +1107,7 @@ fn stage_show_item_impl(
                 &app,
                 &state,
                 collection_id.clone(),
-                item_id,
+                item_id.clone(),
                 item.kind == "video",
                 limiter,
                 new_stage.path.clone().unwrap(),
@@ -1043,7 +1126,7 @@ fn stage_show_item_impl(
                         },
                     );
                     update_projector_images(&state, &collection_id);
-                    mpv::emit_player_state(&app, &state, &collection_id);
+                    mpv::emit_player_state(&app, &state, &collection_id, &item_id);
                     mpv::emit_stage_state(&app, &state, &collection_id);
                     return Err(error);
                 }
@@ -1089,6 +1172,198 @@ fn stage_show_item_impl(
         }
         other => return Err(format!("Неподдерживаемый тип: {other}")),
     }
+    Ok(())
+}
+
+/// Запускает отдельный трек (аудио или видео). Аудио не трогает визуальную
+/// сцену (если на проекторе видео/картинка/PDF), видео становится сценой и
+/// занимает проектор; уже играющие треки продолжают работать параллельно.
+#[tauri::command]
+async fn player_play_item(
+    app: AppHandle,
+    collection_id: String,
+    item_id: String,
+    start: Option<f64>,
+    reveal: Option<bool>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        player_play_item_impl(&app, &state, collection_id, item_id, start, reveal)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn player_play_item_impl(
+    app: &AppHandle,
+    state: &AppState,
+    collection_id: String,
+    item_id: String,
+    start: Option<f64>,
+    reveal: Option<bool>,
+) -> Result<(), String> {
+    let collection = store::ensure_loaded(state, &collection_id)?;
+    let item = collection
+        .item(&item_id)
+        .cloned()
+        .ok_or_else(|| "Трек не найден".to_string())?;
+    if item.kind == "video" {
+        return stage_show_item_impl(
+            app,
+            state,
+            collection_id,
+            item_id,
+            Some(true),
+            start,
+            None,
+            reveal,
+        );
+    }
+    if item.kind != "audio" {
+        return Err("Этот тип трека нельзя воспроизвести".into());
+    }
+    let dir = store::collection_dir(&state.data_dir, &collection_id);
+    let src = item
+        .source
+        .as_ref()
+        .ok_or_else(|| "У трека нет файла".to_string())?;
+    let media_path = store::resolve_item_path(&dir, src);
+    if !media_path.exists() {
+        return Err(format!("Файл не найден: {}", media_path.display()));
+    }
+    store::allow_file(app, &media_path);
+    let start = start.unwrap_or(0.0).max(0.0);
+    let effective = current_effective(state, &collection_id, &item_id);
+    let duration = item.media.as_ref().map(|m| m.duration).unwrap_or(0.0);
+    mpv::spawn_player(
+        app,
+        state,
+        collection_id.clone(),
+        item_id.clone(),
+        false,
+        collection.limiter,
+        media_path.to_string_lossy().to_string(),
+        start,
+        true,
+        effective,
+        duration,
+    )?;
+    set_active_collection(state, &collection_id);
+    // Если визуальной сцены нет (или на сцене уже аудио), отражаем этот
+    // аудиотрек на сцене как раньше; видео/картинку/PDF не перебиваем.
+    let current_stage = stage_for(state, &collection_id);
+    if !current_stage.active || current_stage.kind.as_deref() == Some("audio") {
+        let thumb_path = item.thumb.as_ref().and_then(|t| {
+            let p = if Path::new(t).is_absolute() {
+                PathBuf::from(t)
+            } else {
+                dir.join(t)
+            };
+            if p.exists() {
+                store::allow_file(app, &p);
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        });
+        let new_stage = StageState {
+            active: true,
+            collection_id: Some(collection_id.clone()),
+            item_id: Some(item_id.clone()),
+            kind: Some(item.kind.clone()),
+            title: item.title.clone(),
+            path: Some(media_path.to_string_lossy().to_string()),
+            thumb_path,
+            page: 0,
+            pages: 0,
+            page_path: None,
+            playing: true,
+            duration,
+            blocked: false,
+        };
+        state
+            .stages
+            .lock()
+            .unwrap()
+            .insert(collection_id.clone(), new_stage);
+        update_projector_images(state, &collection_id);
+        mpv::emit_stage_state(app, state, &collection_id);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn player_pause_item(
+    app: AppHandle,
+    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+) -> Result<(), String> {
+    let Some(runtime) = get_runtime(&state, &collection_id, &item_id) else {
+        return Ok(());
+    };
+    set_paused_state(&app, &state, &runtime, true, false);
+    Ok(())
+}
+
+#[tauri::command]
+fn player_resume_item(
+    app: AppHandle,
+    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+    reveal: Option<bool>,
+) -> Result<(), String> {
+    let Some(runtime) = get_runtime(&state, &collection_id, &item_id) else {
+        return Ok(());
+    };
+    if reveal.unwrap_or(false) && is_stage_video(&state, &collection_id, &item_id) {
+        stage_set_blocked_impl(&app, &state, &collection_id, false)?;
+    }
+    set_paused_state(&app, &state, &runtime, false, true);
+    Ok(())
+}
+
+#[tauri::command]
+fn player_seek_item(
+    app: AppHandle,
+    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+    sec: f64,
+) -> Result<(), String> {
+    let Some(runtime) = get_runtime(&state, &collection_id, &item_id) else {
+        return Ok(());
+    };
+    let sec = sec.max(0.0);
+    runtime.seek(sec)?;
+    *runtime.position.lock().unwrap() = sec;
+    let key = mpv::player_key(&collection_id, &item_id);
+    if let Some(ps) = state.player_states.lock().unwrap().get_mut(&key) {
+        ps.position = sec;
+    }
+    mpv::emit_player_state(&app, &state, &collection_id, &item_id);
+    if runtime.is_video && is_stage_video(&state, &collection_id, &item_id) {
+        let paused = *runtime.paused.lock().unwrap();
+        sync_projector_video(&state, &collection_id, &runtime, sec, paused, true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn player_stop_item(
+    app: AppHandle,
+    state: State<AppState>,
+    collection_id: String,
+    item_id: String,
+) -> Result<(), String> {
+    let stage = stage_for(&state, &collection_id);
+    if stage.active && stage.item_id.as_deref() == Some(item_id.as_str()) {
+        stage_stop_impl(&app, &state, &collection_id)?;
+        return Ok(());
+    }
+    mpv::stop_player(&state, &collection_id, &item_id);
+    mpv::emit_player_state(&app, &state, &collection_id, &item_id);
     Ok(())
 }
 
@@ -1142,8 +1417,7 @@ fn stage_pause(
     state: State<AppState>,
     collection_id: String,
 ) -> Result<(), String> {
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
-    let Some(runtime) = runtime else {
+    let Some(runtime) = stage_runtime(&state, &collection_id) else {
         return Ok(());
     };
     set_paused_state(&app, &state, &runtime, true, false);
@@ -1156,8 +1430,7 @@ fn stage_resume(
     state: State<AppState>,
     collection_id: String,
 ) -> Result<(), String> {
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
-    let Some(runtime) = runtime else {
+    let Some(runtime) = stage_runtime(&state, &collection_id) else {
         return Ok(());
     };
     set_paused_state(&app, &state, &runtime, false, true);
@@ -1183,18 +1456,19 @@ fn stage_seek(
     collection_id: String,
     sec: f64,
 ) -> Result<(), String> {
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
-    let Some(runtime) = runtime else {
+    let Some(runtime) = stage_runtime(&state, &collection_id) else {
         return Ok(());
     };
+    let item_id = runtime.item_id.clone();
     let sec = sec.max(0.0);
     runtime.seek(sec)?;
     *runtime.position.lock().unwrap() = sec;
-    if let Some(ps) = state.player_states.lock().unwrap().get_mut(&collection_id) {
+    let key = mpv::player_key(&collection_id, &item_id);
+    if let Some(ps) = state.player_states.lock().unwrap().get_mut(&key) {
         ps.position = sec;
     }
-    mpv::emit_player_state(&app, &state, &collection_id);
-    if runtime.is_video {
+    mpv::emit_player_state(&app, &state, &collection_id, &item_id);
+    if runtime.is_video && is_stage_video(&state, &collection_id, &item_id) {
         let paused = *runtime.paused.lock().unwrap();
         sync_projector_video(&state, &collection_id, &runtime, sec, paused, true);
     }
@@ -1233,9 +1507,9 @@ fn stage_set_blocked_impl(
         return Ok(());
     }
     // «Заглушить» — это отдельное действие от паузы: на проекторах
-    // прекращается видео-вывод и рисуется чёрный экран, а master-плеер
+    // прекращается видео-вывод и рисуется чёрный экран, а плеер сцены
     // продолжает идти в фоне (звук и тайминг сохраняются).
-    let master = state.players.lock().unwrap().get(collection_id).cloned();
+    let master = stage_runtime(state, collection_id);
     set_active_collection(state, collection_id);
     if blocked {
         stop_projector_video(state, collection_id, None);
@@ -1253,7 +1527,7 @@ fn stage_set_blocked_impl(
     Ok(())
 }
 
-/// Совмещённое действие: поставить воспроизведение на паузу и заглушить
+/// Совмещённое действие: поставить воспроизведение сцены на паузу и заглушить
 /// (закрыть/затемнить) выход проекторов.
 #[tauri::command]
 fn stage_pause_and_block(
@@ -1261,17 +1535,24 @@ fn stage_pause_and_block(
     state: State<AppState>,
     collection_id: String,
 ) -> Result<(), String> {
-    if let Some(runtime) = state.players.lock().unwrap().get(&collection_id).cloned() {
+    if let Some(runtime) = stage_runtime(&state, &collection_id) {
         set_paused_state(&app, &state, &runtime, true, false);
     }
     stage_set_blocked_impl(&app, &state, &collection_id, true)
 }
 
-/// Снятие сцены (стоп) прекращает видео-вывод на проекторах: Qt-окно
-/// остаётся открытым и получает чёрный экран.
+/// Снятие сцены (стоп) прекращает видео-вывод на проекторах и останавливает
+/// только плеер трека сцены; остальные параллельные треки продолжают играть.
 fn stage_stop_impl(app: &AppHandle, state: &AppState, collection_id: &str) -> Result<(), String> {
+    let stage = stage_for(state, collection_id);
+    let stage_item = stage
+        .item_id
+        .filter(|_| matches!(stage.kind.as_deref(), Some("audio") | Some("video")));
     stop_projector_video(state, collection_id, None);
-    mpv::stop_player(state, collection_id);
+    if let Some(item_id) = stage_item {
+        mpv::stop_player(state, collection_id, &item_id);
+        mpv::emit_player_state(app, state, collection_id, &item_id);
+    }
     state.stages.lock().unwrap().insert(
         collection_id.to_string(),
         StageState {
@@ -1281,7 +1562,6 @@ fn stage_stop_impl(app: &AppHandle, state: &AppState, collection_id: &str) -> Re
     );
     update_projector_images(state, collection_id);
     mpv::emit_stage_state(app, state, collection_id);
-    mpv::emit_player_state(app, state, collection_id);
     Ok(())
 }
 
@@ -1318,12 +1598,9 @@ fn player_set_track_volume(
         }
     }
     let effective = current_effective(&state, &collection_id, &item_id);
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
-    if let Some(rt) = runtime {
-        if rt.item_id == item_id {
-            let _ = rt.apply_effective_volume(effective);
-            update_state_volume(&app, &state, &collection_id, effective);
-        }
+    if let Some(rt) = get_runtime(&state, &collection_id, &item_id) {
+        let _ = rt.apply_effective_volume(effective);
+        update_state_volume(&app, &state, &collection_id, &item_id, effective);
     }
     Ok(effective)
 }
@@ -1347,8 +1624,7 @@ fn player_set_limiter(
         col.limiter = enabled;
         col.updated_at = model::now_ms();
     }
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
-    if let Some(rt) = runtime {
+    for rt in collection_runtimes(&state, &collection_id) {
         rt.apply_limiter(enabled)?;
     }
     Ok(())
@@ -1370,14 +1646,15 @@ fn player_set_master_volume(
         col.master_volume = volume;
         col.updated_at = model::now_ms();
     }
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
-    if let Some(rt) = runtime {
+    let runtimes = collection_runtimes(&state, &collection_id);
+    let mut result = 0.0;
+    for rt in runtimes {
         let effective = current_effective(&state, &collection_id, &rt.item_id);
         let _ = rt.apply_effective_volume(effective);
-        update_state_volume(&app, &state, &collection_id, effective);
-        return Ok(effective);
+        update_state_volume(&app, &state, &collection_id, &rt.item_id, effective);
+        result = effective;
     }
-    Ok(0.0)
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1388,23 +1665,38 @@ fn player_fade(
     direction: String,
     pause_after: bool,
     block_after: Option<bool>,
+    item_id: Option<String>,
 ) -> Result<(), String> {
-    let block_after = block_after.unwrap_or(false) && direction == "out";
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
+    let runtime = match item_id.as_deref() {
+        Some(item_id) => get_runtime(&state, &collection_id, item_id),
+        None => stage_runtime(&state, &collection_id),
+    };
     let Some(runtime) = runtime else {
-        if block_after {
-            stage_set_blocked_impl(&app, &state, &collection_id, true)?;
+        if block_after.unwrap_or(false) && direction == "out" {
+            if item_id.is_none()
+                || stage_for(&state, &collection_id).item_id.as_deref() == item_id.as_deref()
+            {
+                stage_set_blocked_impl(&app, &state, &collection_id, true)?;
+            }
         }
         return Ok(());
     };
+    let target_item = runtime.item_id.clone();
+    let is_stage_item = {
+        let st = stage_for(&state, &collection_id);
+        st.active && st.item_id.as_deref() == Some(target_item.as_str())
+    };
+    let block_after = block_after.unwrap_or(false) && direction == "out" && is_stage_item;
     let mut target = *runtime.effective.lock().unwrap();
     let mut fade_id = runtime.fade_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let app2 = app.clone();
     let rt2 = runtime.clone();
     let direction2 = direction.clone();
     if direction == "in" {
-        // Fade in всегда возвращает сцену на проекторы, если она была заглушена.
-        stage_set_blocked_impl(&app, &state, &collection_id, false)?;
+        // Fade in трека сцены возвращает сцену на проекторы, если она была заглушена.
+        if is_stage_item {
+            stage_set_blocked_impl(&app, &state, &collection_id, false)?;
+        }
         target = *rt2.effective.lock().unwrap();
         let _ = rt2.set_property("volume", json!(0.0));
         let was_paused = *rt2.paused.lock().unwrap();
@@ -1414,6 +1706,8 @@ fn player_fade(
         fade_id = rt2.fade_gen.fetch_add(1, Ordering::SeqCst) + 1;
     }
     let cid = collection_id.clone();
+    let iid = target_item.clone();
+    let key = mpv::player_key(&cid, &iid);
     let block_after2 = block_after;
     std::thread::spawn(move || {
         let steps = 24usize;
@@ -1443,7 +1737,7 @@ fn player_fade(
                 .players
                 .lock()
                 .unwrap()
-                .get(&cid)
+                .get(&key)
                 .map(|p| p.generation == rt2.generation)
                 .unwrap_or(false);
             if same {
@@ -1451,7 +1745,7 @@ fn player_fade(
                 // Подтверждаем state паузы даже при гонке: в локальном
                 // состоянии всегда остаётся restore-volume для следующего play.
                 *rt2.paused.lock().unwrap() = true;
-                if let Some(ps) = st.player_states.lock().unwrap().get_mut(&cid) {
+                if let Some(ps) = st.player_states.lock().unwrap().get_mut(&key) {
                     ps.paused = true;
                     ps.playing = false;
                 }
@@ -1463,7 +1757,7 @@ fn player_fade(
                 let _ = rt2.set_property("volume", json!((target * 100.0).clamp(0.0, 200.0)));
                 // restore effective volume for the next resume
                 *rt2.effective.lock().unwrap() = target;
-                mpv::emit_player_state(&app2, &st, &cid);
+                mpv::emit_player_state(&app2, &st, &cid, &iid);
                 mpv::emit_stage_state(&app2, &st, &cid);
             }
         } else {
@@ -1485,9 +1779,13 @@ fn player_fade_pause_block(
     app: AppHandle,
     state: State<AppState>,
     collection_id: String,
+    item_id: Option<String>,
 ) -> Result<(), String> {
     // Новая кнопка: плавное затухание, затем пауза + заглушение сцены.
-    let runtime = state.players.lock().unwrap().get(&collection_id).cloned();
+    let runtime = match item_id.as_deref() {
+        Some(item_id) => get_runtime(&state, &collection_id, item_id),
+        None => stage_runtime(&state, &collection_id),
+    };
     match runtime {
         Some(_) => player_fade(
             app,
@@ -1496,6 +1794,7 @@ fn player_fade_pause_block(
             "out".to_string(),
             true,
             Some(true),
+            item_id,
         ),
         None => {
             // Если плеера нет, но сцена активна — просто заглушаем её.
@@ -1617,7 +1916,7 @@ fn open_projector_window_impl(
         )?);
     }
     update_projector_images(&state, &collection_id);
-    let master = state.players.lock().unwrap().get(&collection_id).cloned();
+    let master = stage_runtime(&state, &collection_id);
     if let Some(master) = master.filter(|runtime| runtime.is_video) {
         start_projector_video(&state, &collection_id, &master);
         let position = *master.position.lock().unwrap();
@@ -1709,7 +2008,13 @@ pub fn run() {
             list_monitors,
             stage_get,
             player_get_state,
+            players_get_states,
             stage_show_item,
+            player_play_item,
+            player_pause_item,
+            player_resume_item,
+            player_seek_item,
+            player_stop_item,
             stage_set_page,
             stage_pause,
             stage_resume,

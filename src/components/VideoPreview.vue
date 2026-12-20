@@ -7,7 +7,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { api, assetUrl } from '../api'
-import { appState, emptyPlayer, emptyStage, ensureCollectionState } from '../state'
+import { appState, emptyStage, ensureCollectionState, playerForItem } from '../state'
 
 const props = withDefaults(
   defineProps<{
@@ -21,7 +21,7 @@ const props = withDefaults(
 
 ensureCollectionState(props.collectionId)
 const stage = computed(() => appState.stages[props.collectionId] ?? emptyStage(props.collectionId))
-const player = computed(() => appState.players[props.collectionId] ?? emptyPlayer(props.collectionId))
+const player = computed(() => playerForItem(props.collectionId, props.itemId))
 const active = computed(() => stage.value.active && stage.value.itemId === props.itemId)
 const playerActive = computed(() => player.value.active && player.value.itemId === props.itemId)
 const blocked = computed(() => props.mirrorBlocked && active.value && stage.value.blocked)

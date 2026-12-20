@@ -10,10 +10,10 @@ import type { Track } from '../types'
 import { api, assetForItem, assetUrl } from '../api'
 import {
   appState,
-  emptyPlayer,
   emptyStage,
   ensureCollectionState,
   loadWaveform,
+  playerForItem,
   waveformCache,
   waveformKey
 } from '../state'
@@ -44,6 +44,7 @@ const props = defineProps<{
   selected: boolean
   expanded: boolean
   missing: boolean
+  highlighted?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -61,7 +62,7 @@ const emit = defineEmits<{
 
 ensureCollectionState(props.collectionId)
 const stage = computed(() => appState.stages[props.collectionId] ?? emptyStage(props.collectionId))
-const player = computed(() => appState.players[props.collectionId] ?? emptyPlayer(props.collectionId))
+const trackPlayer = computed(() => playerForItem(props.collectionId, props.item.id))
 
 const isLabel = computed(() => props.item.type === 'label')
 const isMedia = computed(() => props.item.type === 'audio' || props.item.type === 'video')
@@ -74,15 +75,15 @@ const active = computed(
 )
 const playerActive = computed(
   () =>
-    player.value.active &&
-    player.value.collectionId === props.collectionId &&
-    player.value.itemId === props.item.id
+    trackPlayer.value.active &&
+    trackPlayer.value.collectionId === props.collectionId &&
+    trackPlayer.value.itemId === props.item.id
 )
-const playing = computed(() => active.value && playerActive.value && player.value.playing)
+const playing = computed(() => playerActive.value && trackPlayer.value.playing)
 const blocked = computed(() => active.value && stage.value.blocked)
-const position = computed(() => (playerActive.value ? player.value.position : 0))
+const position = computed(() => (playerActive.value ? trackPlayer.value.position : 0))
 const duration = computed(() => {
-  if (playerActive.value && player.value.duration > 0) return player.value.duration
+  if (playerActive.value && trackPlayer.value.duration > 0) return trackPlayer.value.duration
   return props.item.media?.duration ?? 0
 })
 
@@ -151,21 +152,19 @@ async function togglePlay() {
   if (props.item.type === 'label' || props.item.type === 'other') return
   try {
     if (isMedia.value) {
-      if (active.value && playerActive.value) {
-        if (player.value.playing && !stage.value.blocked) {
-          await api.stagePause(props.collectionId)
-        } else if (stage.value.blocked) {
+      if (playerActive.value) {
+        if (playing.value) {
+          await api.playerPauseItem(props.collectionId, props.item.id)
+        } else if (active.value && blocked.value) {
+          // Трек сцены под заглушкой: продолжаем и возвращаем проектор.
           await api.stageResumeReveal(props.collectionId)
         } else {
-          await api.stageResume(props.collectionId)
+          await api.playerResumeItem(props.collectionId, props.item.id)
         }
       } else {
-        // Play/запуск трека — это в том числе «Показать»: сцена и проекторы
-        // должны снова стать видимыми, даже если коллекция была заглушена.
-        await api.stageShowItem(props.collectionId, props.item.id, {
-          autoplay: true,
-          reveal: true
-        })
+        // Каждый трек запускается независимо: несколько видео/аудио могут
+        // играть одновременно; видео дополнительно занимает проектор.
+        await api.playerPlayItem(props.collectionId, props.item.id, { reveal: true })
       }
     } else {
       if (active.value) await api.stageClose(props.collectionId)
@@ -199,10 +198,26 @@ async function pauseAndBlock() {
   }
 }
 
+async function showOnProjector() {
+  try {
+    await api.stageShowItem(props.collectionId, props.item.id, {
+      autoplay: true,
+      start: position.value,
+      reveal: true
+    })
+  } catch (e) {
+    reportError(e)
+  }
+}
+
 async function showMedia(reveal = true) {
   if (isMedia.value) {
-    if (active.value && playerActive.value) return
-    await api.stageShowItem(props.collectionId, props.item.id, { autoplay: true, reveal })
+    if (playerActive.value) return
+    if (props.item.type === 'video') {
+      await api.stageShowItem(props.collectionId, props.item.id, { autoplay: true, reveal })
+    } else {
+      await api.playerPlayItem(props.collectionId, props.item.id)
+    }
   } else {
     await api.stageShowItem(props.collectionId, props.item.id, {
       autoplay: true,
@@ -226,13 +241,13 @@ async function fade(direction: 'in' | 'out') {
   try {
     if (direction === 'out') {
       // Обычный Fade out: плавное затухание и пауза, без заглушения.
-      if (!active.value && !(await safeShowMedia(true))) return
-      await api.playerFade(props.collectionId, 'out', true, false)
+      if (!playerActive.value && !(await safeShowMedia(true))) return
+      await api.playerFade(props.collectionId, 'out', true, false, props.item.id)
       return
     }
-    if (!active.value && !(await safeShowMedia(true))) return
-    if (stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
-    await api.playerFade(props.collectionId, 'in', false, false)
+    if (!playerActive.value && !(await safeShowMedia(true))) return
+    if (active.value && stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
+    await api.playerFade(props.collectionId, 'in', false, false, props.item.id)
   } catch (e) {
     reportError(e)
   }
@@ -241,8 +256,8 @@ async function fade(direction: 'in' | 'out') {
 async function fadeOutPauseBlock() {
   try {
     // Новая кнопка: Fade out + пауза + заглушение сцены одним действием.
-    if (!active.value && !(await safeShowMedia(true))) return
-    await api.playerFadePauseBlock(props.collectionId)
+    if (!playerActive.value && !(await safeShowMedia(true))) return
+    await api.playerFadePauseBlock(props.collectionId, props.item.id)
   } catch (e) {
     reportError(e)
   }
@@ -254,14 +269,16 @@ async function closeStage() {
 
 async function onSeek(sec: number) {
   try {
-    if (active.value && playerActive.value) {
-      await api.stageSeek(props.collectionId, sec)
-    } else {
+    if (playerActive.value) {
+      await api.playerSeekItem(props.collectionId, props.item.id, sec)
+    } else if (props.item.type === 'video') {
       await api.stageShowItem(props.collectionId, props.item.id, {
         autoplay: true,
         start: sec,
         reveal: true
       })
+    } else {
+      await api.playerPlayItem(props.collectionId, props.item.id, { start: sec })
     }
   } catch (e) {
     reportError(e)
@@ -278,10 +295,10 @@ function formatTime(sec: number): string {
 }
 
 const fadeInTitle = computed(() =>
-  !active.value ? 'Показать и плавно появиться' : 'Плавно появиться (снять заглушение)'
+  !playerActive.value ? 'Запустить и плавно появиться' : 'Плавно появиться'
 )
 const fadeOutTitle = computed(() =>
-  !active.value ? 'Показать, плавно погасить и поставить на паузу' : 'Плавно погасить и поставить на паузу'
+  !playerActive.value ? 'Запустить, плавно погасить и поставить на паузу' : 'Плавно погасить и поставить на паузу'
 )
 
 const pagesCount = computed(() => Math.max(1, props.item.pages ?? 1))
@@ -330,6 +347,7 @@ function onHeaderClick(e: MouseEvent) {
       expanded,
       playing,
       missing,
+      highlighted,
       'is-label': isLabel
     }"
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
@@ -438,19 +456,19 @@ function onHeaderClick(e: MouseEvent) {
         <div class="controls-row">
           <button
             class="btn small"
-            :class="{ primary: active && playerActive && !playing }"
+            :class="{ primary: playerActive && !playing }"
             :title="
-              active && playerActive
-                ? blocked
+              playerActive
+                ? active && blocked
                   ? 'Снять заглушение и продолжить'
                   : playing
                     ? 'Пауза'
                     : 'Продолжить'
-                : 'Показать (снять заглушение) и запустить'
+                : 'Запустить трек (несколько треков могут играть одновременно)'
             "
             @click="togglePlay"
           >
-            {{ active && playerActive && !blocked && !playing ? 'Продолжить' : 'Играть' }}
+            {{ playing ? 'Пауза' : playerActive ? 'Продолжить' : 'Играть' }}
           </button>
           <button
             class="btn small danger"
@@ -468,6 +486,14 @@ function onHeaderClick(e: MouseEvent) {
             @click="pauseAndBlock"
           >
             Пауза + заглушить
+          </button>
+          <button
+            v-if="item.type === 'video' && playerActive && !active"
+            class="btn small ghost"
+            title="Вывести этот видео-трек на проектор (звук остальных треков продолжится)"
+            @click="showOnProjector"
+          >
+            На проектор
           </button>
           <button class="btn small ghost" :title="fadeInTitle" @click="fade('in')">
             <img class="btn-icon" :src="fadeInIcon" alt="" /> Fade in
@@ -575,6 +601,20 @@ function onHeaderClick(e: MouseEvent) {
 }
 .track-card.playing .track-title {
   color: var(--accent);
+}
+.track-card.highlighted {
+  border-color: var(--accent);
+  background: rgba(124, 211, 255, 0.16);
+  box-shadow: 0 0 0 2px rgba(124, 211, 255, 0.45), 0 0 22px rgba(124, 211, 255, 0.22);
+  animation: track-highlight 0.8s ease-out;
+}
+@keyframes track-highlight {
+  0% {
+    box-shadow: 0 0 0 5px rgba(124, 211, 255, 0.65), 0 0 30px rgba(124, 211, 255, 0.45);
+  }
+  100% {
+    box-shadow: 0 0 0 2px rgba(124, 211, 255, 0.45), 0 0 22px rgba(124, 211, 255, 0.22);
+  }
 }
 .track-card.is-label {
   background: rgba(255, 255, 255, 0.025);

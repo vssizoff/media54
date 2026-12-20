@@ -256,22 +256,61 @@ impl Drop for PlayerRuntime {
     }
 }
 
-/// Останавливает mpv конкретной коллекции (если есть) и сбрасывает её `player_state`.
-pub fn stop_player(state: &AppState, collection_id: &str) {
-    let rt = state.players.lock().unwrap().remove(collection_id);
+/// Ключ плеера трека в глобальных map-ах: одновременно в коллекции может
+/// работать несколько независимых mpv-процессов (по одному на трек).
+pub fn player_key(collection_id: &str, item_id: &str) -> String {
+    format!("{collection_id}\u{1f}{item_id}")
+}
+
+/// Останавливает mpv конкретного трека (если есть) и сбрасывает его `player_state`.
+pub fn stop_player(state: &AppState, collection_id: &str, item_id: &str) {
+    let key = player_key(collection_id, item_id);
+    let rt = state.players.lock().unwrap().remove(&key);
     if let Some(rt) = rt {
         rt.quit();
     }
     state.player_states.lock().unwrap().insert(
-        collection_id.to_string(),
+        key,
         PlayerState {
+            active: false,
             collection_id: Some(collection_id.to_string()),
+            item_id: Some(item_id.to_string()),
             paused: true,
             ..PlayerState::default()
         },
     );
     if let Some(stage) = state.stages.lock().unwrap().get_mut(collection_id) {
-        stage.playing = false;
+        if stage.item_id.as_deref() == Some(item_id) {
+            stage.playing = false;
+        }
+    }
+}
+
+/// Останавливает все mpv-плееры коллекции (используется при удалении треков
+/// и коллекции). Другие коллекции не затрагиваются.
+pub fn stop_collection_players(state: &AppState, collection_id: &str) {
+    let prefix = format!("{collection_id}\u{1f}");
+    let keys: Vec<String> = state
+        .players
+        .lock()
+        .unwrap()
+        .keys()
+        .filter(|key| key.starts_with(&prefix))
+        .cloned()
+        .collect();
+    for key in keys {
+        if let Some(rt) = state.players.lock().unwrap().remove(&key) {
+            rt.quit();
+        }
+    }
+    let mut states = state.player_states.lock().unwrap();
+    let stale: Vec<String> = states
+        .keys()
+        .filter(|key| key.starts_with(&prefix))
+        .cloned()
+        .collect();
+    for key in stale {
+        states.remove(&key);
     }
 }
 
@@ -292,9 +331,9 @@ pub fn stop_all_players(state: &AppState) {
     }
 }
 
-/// Публикует текущее `PlayerState` коллекции во все окна событием `player:state`.
-pub fn emit_player_state(app: &AppHandle, state: &AppState, collection_id: &str) {
-    let ps = crate::player_state_for(state, collection_id);
+/// Публикует текущее `PlayerState` трека во все окна событием `player:state`.
+pub fn emit_player_state(app: &AppHandle, state: &AppState, collection_id: &str, item_id: &str) {
+    let ps = crate::player_state_for(state, collection_id, item_id);
     let _ = app.emit("player:state", &ps);
 }
 
@@ -324,7 +363,7 @@ pub fn spawn_player(
     effective_volume: f64,
     duration: f64,
 ) -> Result<Arc<PlayerRuntime>, String> {
-    stop_player(state, &collection_id);
+    stop_player(state, &collection_id, &item_id);
     let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let token = uuid::Uuid::new_v4();
     #[cfg(unix)]
@@ -394,17 +433,18 @@ pub fn spawn_player(
         paused: Mutex::new(!autoplay),
         position: Mutex::new(start.max(0.0)),
     });
+    let key = player_key(&collection_id, &item_id);
     state
         .players
         .lock()
         .unwrap()
-        .insert(collection_id.clone(), runtime.clone());
+        .insert(key.clone(), runtime.clone());
     state.player_states.lock().unwrap().insert(
-        collection_id.clone(),
+        key,
         PlayerState {
             active: true,
             collection_id: Some(collection_id.clone()),
-            item_id: Some(item_id),
+            item_id: Some(item_id.clone()),
             position: start.max(0.0),
             duration,
             paused: !autoplay,
@@ -415,7 +455,7 @@ pub fn spawn_player(
     let app2 = app.clone();
     let rt2 = runtime.clone();
     std::thread::spawn(move || poll_loop(app2, rt2));
-    emit_player_state(app, state, &collection_id);
+    emit_player_state(app, state, &collection_id, &item_id);
     Ok(runtime)
 }
 
@@ -534,6 +574,7 @@ impl Drop for ProjectorVideo {
 
 fn poll_loop(app: AppHandle, rt: Arc<PlayerRuntime>) {
     let collection_id = rt.collection_id.clone();
+    let key = player_key(&collection_id, &rt.item_id);
     loop {
         if rt.stop.load(Ordering::SeqCst) {
             return;
@@ -567,7 +608,7 @@ fn poll_loop(app: AppHandle, rt: Arc<PlayerRuntime>) {
         {
             let players = state.players.lock().unwrap();
             let same = players
-                .get(&collection_id)
+                .get(&key)
                 .map(|p| p.generation == rt.generation)
                 .unwrap_or(false);
             if !same {
@@ -588,7 +629,7 @@ fn poll_loop(app: AppHandle, rt: Arc<PlayerRuntime>) {
             .player_states
             .lock()
             .unwrap()
-            .insert(collection_id.clone(), ps.clone());
+            .insert(key.clone(), ps.clone());
         let _ = app.emit("player:state", &ps);
         if rt.is_video {
             crate::sync_projector_video(state.inner(), &collection_id, &rt, pos, paused, false);
@@ -605,13 +646,13 @@ fn poll_loop(app: AppHandle, rt: Arc<PlayerRuntime>) {
     {
         let mut players = state.players.lock().unwrap();
         let same = players
-            .get(&collection_id)
+            .get(&key)
             .map(|p| p.generation == rt.generation)
             .unwrap_or(false);
         if !same {
             return;
         }
-        players.remove(&collection_id);
+        players.remove(&key);
     }
     let last_pos = *rt.position.lock().unwrap();
     let effective = *rt.effective.lock().unwrap();
@@ -626,11 +667,7 @@ fn poll_loop(app: AppHandle, rt: Arc<PlayerRuntime>) {
         playing: false,
         effective_volume: effective,
     };
-    state
-        .player_states
-        .lock()
-        .unwrap()
-        .insert(collection_id.clone(), ps.clone());
+    state.player_states.lock().unwrap().insert(key, ps.clone());
     let _ = app.emit("player:state", &ps);
     crate::hold_projector_videos(state.inner(), &collection_id, rt.generation);
     {

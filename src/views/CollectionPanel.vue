@@ -13,7 +13,7 @@
  * сохраняются в Rust с debounce 300 мс (`collection_save`), а громкости
  * дополнительно сразу применяются к mpv командами `player_set_*_volume`.
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { UnlistenFn } from '@tauri-apps/api/event'
@@ -24,6 +24,8 @@ import {
   emptyStage,
   ensureCollectionState,
   loadWaveform,
+  playerForItem,
+  replaceTrackPlayers,
   waveformCache,
   waveformKey
 } from '../state'
@@ -55,7 +57,10 @@ const emit = defineEmits<{
 
 ensureCollectionState(props.collectionId)
 const stage = computed(() => appState.stages[props.collectionId] ?? emptyStage(props.collectionId))
-const player = computed(() => appState.players[props.collectionId] ?? emptyPlayer(props.collectionId))
+const player = computed(() => {
+  const itemId = stage.value.itemId
+  return itemId ? playerForItem(props.collectionId, itemId) : emptyPlayer(props.collectionId)
+})
 
 /** Глубина debounce для сохранения коллекции (мс). */
 const SAVE_DEBOUNCE_MS = 300
@@ -655,15 +660,6 @@ async function openProjector(index: number) {
   }
 }
 
-const previewVisible = ref(false)
-async function togglePreview() {
-  try {
-    previewVisible.value = await api.previewToggle()
-  } catch (e) {
-    flash(`Окно Preview недоступно: ${e}`)
-  }
-}
-
 /* ------------------------------ Правая панель -------------------------- */
 const activeHere = computed(
   () => stage.value.active && stage.value.collectionId === props.collectionId
@@ -753,15 +749,59 @@ async function pauseAndBlock() {
 
 async function syncPlaybackState() {
   try {
-    const [st, pl] = await Promise.all([
+    const [st, states] = await Promise.all([
       api.stageGet(props.collectionId),
-      api.playerGetState(props.collectionId)
+      api.playersGetStates(props.collectionId)
     ])
     if (st) appState.stages[props.collectionId] = st
-    if (pl) appState.players[props.collectionId] = pl
+    replaceTrackPlayers(props.collectionId, states || [])
   } catch (e) {
     console.warn('[stage] initial state failed', e)
   }
+}
+
+/* -------------------- Список включённых треков ------------------------- */
+const panelRoot = ref<HTMLElement | null>(null)
+const highlightedId = ref<string | null>(null)
+let highlightTimer: number | null = null
+
+const enabledTracks = computed(() => {
+  const map = appState.trackPlayers[props.collectionId] || {}
+  return items.value
+    .filter(
+      item =>
+        (item.type === 'audio' || item.type === 'video') &&
+        map[item.id]?.active === true
+    )
+    .map(item => {
+      const ps = map[item.id]
+      return {
+        item,
+        playing: !!ps.playing,
+        paused: !!ps.paused,
+        position: ps.position || 0,
+        duration: ps.duration || item.media?.duration || 0,
+        onStage:
+          activeHere.value &&
+          stage.value.itemId === item.id &&
+          (stage.value.kind === 'video' || stage.value.kind === 'audio')
+      }
+    })
+})
+
+function focusTrack(itemId: string) {
+  highlightedId.value = itemId
+  if (highlightTimer != null) window.clearTimeout(highlightTimer)
+  highlightTimer = window.setTimeout(() => {
+    highlightedId.value = null
+    highlightTimer = null
+  }, 1800)
+  void nextTick(() => {
+    const el = panelRoot.value?.querySelector<HTMLElement>(
+      `[data-track-id="${itemId}"]`
+    )
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  })
 }
 
 function formatTime(sec: number): string {
@@ -847,6 +887,7 @@ onBeforeUnmount(() => {
   document.body.classList.remove('drop-active')
   unlistenDragDrop?.()
   if (notifyTimer != null) window.clearTimeout(notifyTimer)
+  if (highlightTimer != null) window.clearTimeout(highlightTimer)
   if (saveTimer != null) {
     window.clearTimeout(saveTimer)
     saveTimer = null
@@ -856,7 +897,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="collection-panel">
+  <div ref="panelRoot" class="collection-panel">
     <div v-if="loading" class="panel-state muted">Загрузка коллекции…</div>
     <div v-else-if="error && !collection" class="panel-state error-text">
       <p>{{ error }}</p>
@@ -919,6 +960,7 @@ onBeforeUnmount(() => {
               v-for="(item, index) in items"
               :key="item.id"
               class="track-wrap"
+              :data-track-id="item.id"
               :class="{
                 'drop-before': dropTarget && dropTarget.index === index && dropTarget.pos === 'before',
                 'drop-after': dropTarget && dropTarget.index === index && dropTarget.pos === 'after',
@@ -934,6 +976,7 @@ onBeforeUnmount(() => {
                 :selected="selected.has(item.id)"
                 :expanded="!collapsed.has(item.id)"
                 :missing="missing.has(item.id)"
+                :highlighted="highlightedId === item.id"
                 @toggle-expand="toggleExpand(item.id)"
                 @select="e => onTrackSelect(item, e)"
                 @toggle-select="toggleSelect(item.id)"
@@ -1043,6 +1086,36 @@ onBeforeUnmount(() => {
           </section>
 
           <section class="side-section">
+            <h3>Включённые треки</h3>
+            <div v-if="enabledTracks.length" class="active-tracks">
+              <button
+                v-for="entry in enabledTracks"
+                :key="entry.item.id"
+                class="active-track-btn"
+                :class="{ playing: entry.playing, onstage: entry.onStage }"
+                :title="`Показать трек «${entry.item.title}» в списке`"
+                @click="focusTrack(entry.item.id)"
+              >
+                <img
+                  class="active-track-icon"
+                  :src="entry.item.type === 'video' ? videoIcon : audioIcon"
+                  alt=""
+                />
+                <span class="active-track-title">{{ entry.item.title }}</span>
+                <span v-if="entry.onStage" class="active-track-badge">сцена</span>
+                <span class="active-track-time">
+                  {{ entry.paused ? 'пауза' : formatTime(entry.position) }}
+                </span>
+              </button>
+            </div>
+            <p v-else class="muted small-note">Нет включённых треков.</p>
+            <p class="muted small-note">
+              Треки играют одновременно; на проектор выводится только один видео-трек,
+              остальные видео и аудио звучат параллельно.
+            </p>
+          </section>
+
+          <section class="side-section">
             <h3>Открыть экран проектора</h3>
             <div class="display-list">
               <button
@@ -1125,15 +1198,6 @@ onBeforeUnmount(() => {
             </p>
           </section>
 
-          <section class="side-section">
-            <h3>Окно Preview</h3>
-            <button class="btn small" @click="togglePreview">
-              {{ previewVisible ? 'Скрыть окно Preview' : 'Показать окно Preview' }}
-            </button>
-            <p class="muted small-note">
-              Маленькое окно поверх всех окон с текущим превью сцены.
-            </p>
-          </section>
         </aside>
       </div>
     </template>
@@ -1473,6 +1537,67 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 2px;
+}
+.active-tracks {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.active-track-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+.active-track-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.active-track-btn.playing {
+  border-color: rgba(124, 211, 255, 0.35);
+}
+.active-track-btn.onstage {
+  border-color: var(--accent);
+  background: rgba(124, 211, 255, 0.1);
+}
+.active-track-icon {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  opacity: 0.8;
+}
+.active-track-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.active-track-btn.playing .active-track-title {
+  color: var(--accent);
+}
+.active-track-badge {
+  flex: none;
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  border: 1px solid rgba(124, 211, 255, 0.4);
+  border-radius: 999px;
+  padding: 1px 5px;
+}
+.active-track-time {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .display-list {
   display: flex;
