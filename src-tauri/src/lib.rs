@@ -1676,8 +1676,10 @@ fn stage_seek(
     Ok(())
 }
 
-/// Затемняет/закрывает выход проекторов коллекции. Воспроизведение при этом
-/// не останавливается — это отдельное действие от паузы.
+/// «Заглушить» сбрасывает активный трек сцены: останавливает его плеер,
+/// выключает вывод на проекторах и очищает сцену. Отдельного состояния
+/// «заглушено» больше нет, поэтому остановленный трек не остаётся активным
+/// и не отображается в списке включённых треков.
 #[tauri::command]
 fn stage_set_blocked(
     app: AppHandle,
@@ -1694,11 +1696,16 @@ fn stage_set_blocked_impl(
     collection_id: &str,
     blocked: bool,
 ) -> Result<(), String> {
+    if blocked {
+        return stage_stop_impl(app, state, collection_id);
+    }
+    // Снятие устаревшего флага заглушения (совместимость со старыми
+    // вызовами reveal/resume): возвращаем сцену на проекторы, если она есть.
     let changed = {
         let mut stages = state.stages.lock().unwrap();
         match stages.get_mut(collection_id) {
-            Some(stage) if stage.active => {
-                stage.blocked = blocked;
+            Some(stage) if stage.active && stage.blocked => {
+                stage.blocked = false;
                 true
             }
             _ => false,
@@ -1707,39 +1714,28 @@ fn stage_set_blocked_impl(
     if !changed {
         return Ok(());
     }
-    // «Заглушить» — это отдельное действие от паузы: на проекторах
-    // прекращается видео-вывод и рисуется чёрный экран, а плеер сцены
-    // продолжает идти в фоне (звук и тайминг сохраняются).
     let master = stage_runtime(state, collection_id);
     set_active_collection(state, collection_id);
-    if blocked {
-        stop_projector_video(state, collection_id, None);
-        update_projector_images(state, collection_id);
-    } else {
-        update_projector_images(state, collection_id);
-        if let Some(master) = master.filter(|runtime| runtime.is_video) {
-            start_projector_video(state, collection_id, &master);
-            let position = *master.position.lock().unwrap();
-            let paused = *master.paused.lock().unwrap();
-            sync_projector_video(state, collection_id, &master, position, paused, true);
-        }
+    update_projector_images(state, collection_id);
+    if let Some(master) = master.filter(|runtime| runtime.is_video) {
+        start_projector_video(state, collection_id, &master);
+        let position = *master.position.lock().unwrap();
+        let paused = *master.paused.lock().unwrap();
+        sync_projector_video(state, collection_id, &master, position, paused, true);
     }
     mpv::emit_stage_state(app, state, collection_id);
     Ok(())
 }
 
-/// Совмещённое действие: поставить воспроизведение сцены на паузу и заглушить
-/// (закрыть/затемнить) выход проекторов.
+/// Совмещённое действие «Пауза + заглушить» теперь также сбрасывает активный
+/// трек: пауза и заглушение — это остановка и очистка сцены.
 #[tauri::command]
 fn stage_pause_and_block(
     app: AppHandle,
     state: State<AppState>,
     collection_id: String,
 ) -> Result<(), String> {
-    if let Some(runtime) = stage_runtime(&state, &collection_id) {
-        set_paused_state(&app, &state, &runtime, true, false);
-    }
-    stage_set_blocked_impl(&app, &state, &collection_id, true)
+    stage_stop_impl(&app, &state, &collection_id)
 }
 
 /// Снятие сцены (стоп) прекращает видео-вывод на проекторах и останавливает

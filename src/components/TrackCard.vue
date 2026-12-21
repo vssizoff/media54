@@ -43,7 +43,6 @@ import removeIcon from '../assets/remove.svg'
 import closeIcon from '../assets/close.svg'
 import renameIcon from '../assets/rename.svg'
 import blockIcon from '../assets/block.svg'
-import unblockIcon from '../assets/unblock.svg'
 import pauseBlockIcon from '../assets/pause-block.svg'
 import monitorIcon from '../assets/monitor.svg'
 
@@ -91,7 +90,6 @@ const playerActive = computed(
     trackPlayer.value.itemId === props.item.id
 )
 const playing = computed(() => playerActive.value && trackPlayer.value.playing)
-const blocked = computed(() => active.value && stage.value.blocked)
 const fullDuration = computed(() => {
   if (playerActive.value && trackPlayer.value.duration > 0) return trackPlayer.value.duration
   return props.item.media?.duration ?? 0
@@ -235,12 +233,7 @@ async function togglePlay() {
           if (trim && position.value >= duration.value - 0.05) {
             await api.playerSeekItem(props.collectionId, props.item.id, trim.start)
           }
-          if (active.value && blocked.value) {
-            // Трек сцены под заглушкой: продолжаем и возвращаем проектор.
-            await api.stageResumeReveal(props.collectionId)
-          } else {
-            await api.playerResumeItem(props.collectionId, props.item.id)
-          }
+          await api.playerResumeItem(props.collectionId, props.item.id)
         }
       } else {
         // Каждый трек запускается независимо: несколько видео/аудио могут
@@ -264,12 +257,12 @@ async function togglePlay() {
   }
 }
 
-async function toggleBlocked() {
+async function resetActiveTrack() {
   if (!active.value) return
   try {
-    await api.stageSetBlocked(props.collectionId, !stage.value.blocked)
+    await api.stageClose(props.collectionId)
   } catch (e) {
-    console.warn('[stage] block toggle failed', e)
+    console.warn('[stage] reset active track failed', e)
   }
 }
 
@@ -339,7 +332,6 @@ async function fade(direction: 'in' | 'out') {
       return
     }
     if (!playerActive.value && !(await safeShowMedia(true))) return
-    if (active.value && stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
     await api.playerFade(props.collectionId, 'in', false, false, props.item.id)
   } catch (e) {
     reportError(e)
@@ -595,11 +587,9 @@ function onHeaderClick(e: MouseEvent) {
             :class="{ primary: playerActive && !playing }"
             :data-tip="
               playerActive
-                ? active && blocked
-                  ? 'Снять заглушение и продолжить'
-                  : playing
-                    ? 'Пауза'
-                    : 'Продолжить'
+                ? playing
+                  ? 'Пауза'
+                  : 'Продолжить'
                 : 'Запустить трек (несколько треков могут играть одновременно)'
             "
             :aria-label="playing ? 'Пауза' : playerActive ? 'Продолжить' : 'Играть'"
@@ -609,13 +599,12 @@ function onHeaderClick(e: MouseEvent) {
           </button>
           <button
             class="btn small icon danger"
-            :class="{ primary: blocked }"
             :disabled="!active"
-            :data-tip="blocked ? 'Показать (вернуть сцену)' : 'Заглушить (затемнить сцену)'"
-            :aria-label="blocked ? 'Показать' : 'Заглушить'"
-            @click="toggleBlocked"
+            data-tip="Заглушить (сбросить активный трек)"
+            aria-label="Заглушить"
+            @click="resetActiveTrack"
           >
-            <Icon :src="blocked ? unblockIcon : blockIcon" />
+            <Icon :src="blockIcon" />
           </button>
           <button
             class="btn small icon"

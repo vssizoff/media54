@@ -52,7 +52,6 @@ import labelIcon from '../assets/label.svg'
 import playIcon from '../assets/play.svg'
 import pauseIcon from '../assets/pause.svg'
 import blockIcon from '../assets/block.svg'
-import unblockIcon from '../assets/unblock.svg'
 import pauseBlockIcon from '../assets/pause-block.svg'
 import fadeInIcon from '../assets/fadeIn.svg'
 import fadeOutIcon from '../assets/fadeOut.svg'
@@ -1089,7 +1088,6 @@ async function onFade(direction: 'in' | 'out') {
       }
     } else {
       if (!activeHere.value) return
-      if (stage.value.blocked) await api.stageSetBlocked(props.collectionId, false)
       await api.playerFade(props.collectionId, 'in', false, false)
     }
   } catch (e) {
@@ -1194,22 +1192,20 @@ const stagePage = computed(() => Math.max(1, stage.value.page || 1))
 async function togglePause() {
   if (!activePlayerHere.value) return
   try {
-    if (player.value.playing && !stage.value.blocked) {
+    if (player.value.playing) {
       await api.stagePause(props.collectionId)
     } else {
-      // «Пауза/Продолжить» поверх заглушённой сцены — это «Показать» и
-      // продолжить: отдельная команда атомарно снимает заглушение и resume.
-      await api.stageResumeReveal(props.collectionId)
+      await api.stageResume(props.collectionId)
     }
   } catch (e) {
     flash(String(e))
   }
 }
 
-async function toggleBlocked() {
+async function resetActiveTrack() {
   if (!activeHere.value) return
   try {
-    await api.stageSetBlocked(props.collectionId, !stage.value.blocked)
+    await api.stageClose(props.collectionId)
   } catch (e) {
     flash(String(e))
   }
@@ -1521,10 +1517,10 @@ onBeforeUnmount(() => {
         <aside class="side-panel">
           <section class="side-section">
             <h3>Сцена</h3>
-            <div class="stage-preview" :class="{ active: activeHere, blocked: activeHere && stage.blocked }">
+            <div class="stage-preview" :class="{ active: activeHere }">
               <template v-if="activeHere">
                 <PdfPageThumb
-                  v-if="stage.kind === 'presentation' && !stage.blocked && stage.collectionId && stage.itemId"
+                  v-if="stage.kind === 'presentation' && stage.collectionId && stage.itemId"
                   :collection-id="stage.collectionId"
                   :item-id="stage.itemId"
                   :page="stagePage"
@@ -1537,9 +1533,6 @@ onBeforeUnmount(() => {
                   :poster="stage.thumbPath"
                   mirror-blocked
                 />
-                <div v-else-if="stage.blocked" class="stage-blocked">
-                  <span>Заглушено</span>
-                </div>
                 <img
                   v-else-if="stage.kind === 'image' && stage.path"
                   :src="assetUrl(stage.path)"
@@ -1557,10 +1550,9 @@ onBeforeUnmount(() => {
               <p class="muted stage-meta">
                 {{ stage.kind }}
                 <template v-if="activePlayerHere">
-                  · {{ stage.blocked ? 'заглушено' : player.playing ? 'играет' : 'пауза' }}
+                  · {{ player.playing ? 'играет' : 'пауза' }}
                   · {{ formatTime(player.position) }} / {{ formatTime(player.duration) }}
                 </template>
-                <template v-else-if="stage.blocked"> · заглушено</template>
               </p>
               <div v-if="isPresentationActive" class="presentation-nav">
                 <button
@@ -1588,24 +1580,23 @@ onBeforeUnmount(() => {
               <button
                 class="btn small icon"
                 :disabled="!activePlayerHere"
-                :class="{ primary: activePlayerHere && (!player.playing || stage.blocked) }"
-                :data-tip="activePlayerHere && player.playing && !stage.blocked ? 'Пауза' : 'Продолжить'"
-                :aria-label="activePlayerHere && (!player.playing || stage.blocked) ? 'Продолжить' : 'Пауза'"
+                :class="{ primary: activePlayerHere && !player.playing }"
+                :data-tip="activePlayerHere && player.playing ? 'Пауза' : 'Продолжить'"
+                :aria-label="activePlayerHere && !player.playing ? 'Продолжить' : 'Пауза'"
                 @click="togglePause"
               >
                 <Icon
-                  :src="activePlayerHere && (!player.playing || stage.blocked) ? playIcon : pauseIcon"
+                  :src="activePlayerHere && !player.playing ? playIcon : pauseIcon"
                 />
               </button>
               <button
                 class="btn small icon danger"
-                :class="{ primary: activeHere && stage.blocked }"
                 :disabled="!activeHere"
-                :data-tip="stage.blocked ? 'Показать (вернуть сцену)' : 'Заглушить (затемнить сцену)'"
-                :aria-label="stage.blocked ? 'Показать' : 'Заглушить'"
-                @click="toggleBlocked"
+                data-tip="Заглушить (сбросить активный трек)"
+                aria-label="Заглушить"
+                @click="resetActiveTrack"
               >
-                <Icon :src="stage.blocked ? unblockIcon : blockIcon" />
+                <Icon :src="blockIcon" />
               </button>
               <button
                 class="btn small icon"
@@ -1703,7 +1694,7 @@ onBeforeUnmount(() => {
             <div class="fade-row">
               <button
                 class="btn small ghost icon"
-                :data-tip="stage.blocked ? 'Показать и плавно появиться' : 'Плавно появиться'"
+                data-tip="Плавно появиться"
                 aria-label="Fade in"
                 @click="onFade('in')"
               >
