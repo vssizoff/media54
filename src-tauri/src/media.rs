@@ -539,6 +539,107 @@ pub fn video_preview_frame(
     Ok(out)
 }
 
+/// Экспортирует исходный медиафайл трека (`processed = false`) либо его
+/// обработанную версию с применением сохранённого диапазона обрезки
+/// (`processed = true`). Исходный файл в коллекции никогда не изменяется.
+pub fn export_item_media_impl(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    collection_id: &str,
+    item_id: &str,
+    dest: &str,
+    processed: bool,
+) -> Result<String, String> {
+    let collection = crate::store::ensure_loaded(state, collection_id)?;
+    let item = collection
+        .item(item_id)
+        .ok_or_else(|| "Трек не найден".to_string())?;
+    if item.kind != "audio" && item.kind != "video" && item.kind != "image" {
+        return Err("Экспорт файла доступен только для аудио, видео и изображений".into());
+    }
+    let source = item
+        .source
+        .as_ref()
+        .ok_or_else(|| "У трека отсутствует исходный файл".to_string())?;
+    let dir = collection_dir(&state.data_dir, collection_id);
+    let media_path = resolve_item_path(&dir, source);
+    if !media_path.is_file() {
+        return Err(format!("Исходный файл не найден: {}", media_path.display()));
+    }
+    let dest_path = PathBuf::from(dest);
+    if dest.trim().is_empty() {
+        return Err("Не указан путь экспорта".into());
+    }
+    if let (Ok(src_abs), Ok(dest_abs)) = (fs::canonicalize(&media_path), fs::canonicalize(&dest_path)) {
+        if src_abs == dest_abs {
+            return Err("Нельзя перезаписать исходный файл трека".into());
+        }
+    }
+    if let Some(parent) = dest_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+        }
+    }
+    let trimmed = processed && (item.trim_start.is_some() || item.trim_end.is_some());
+    if !trimmed {
+        fs::copy(&media_path, &dest_path)
+            .map_err(|e| format!("Не удалось скопировать файл: {e}"))?;
+        crate::store::allow_file(app, &dest_path);
+        return Ok(dest_path.to_string_lossy().to_string());
+    }
+    let start = item.trim_start.unwrap_or(0.0);
+    let end = item.trim_end.unwrap_or_else(|| {
+        item.media
+            .as_ref()
+            .map(|m| m.duration)
+            .unwrap_or(0.0)
+    });
+    if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+        return Err("Некорректный диапазон обрезки".into());
+    }
+    let duration = end - start;
+    let mut cmd = Command::new(crate::runtime_binary("ffmpeg"));
+    cmd.args([
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        &format!("{start:.3}"),
+        "-i",
+        &media_path.to_string_lossy(),
+        "-t",
+        &format!("{duration:.3}"),
+    ]);
+    if item.kind == "audio" {
+        cmd.args(["-vn", "-map", "0:a:0?"]);
+    } else {
+        cmd.args(["-map", "0:v:0?", "-map", "0:a:0?"]);
+    }
+    // Копируем потоки без перекодирования: обрезка остаётся быстрой и не
+    // теряет качество, а файл не остаётся нулевого размера на время долгого
+    // ре-энкода. Точность начала ограничена ближайшим ключевым кадром.
+    cmd.arg("-c").arg("copy");
+    cmd.arg("-avoid_negative_ts").arg("make_zero");
+    cmd.arg(&dest_path);
+    let output = cmd
+        .output()
+        .map_err(|e| format!("ffmpeg export spawn: {e}"))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&dest_path);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("ffmpeg не смог обработать файл: {}", stderr.trim()));
+    }
+    let size = fs::metadata(&dest_path)
+        .map(|m| m.len())
+        .map_err(|e| format!("Не удалось проверить файл экспорта: {e}"))?;
+    if size == 0 {
+        let _ = fs::remove_file(&dest_path);
+        return Err("ffmpeg создал пустой файл экспорта".into());
+    }
+    crate::store::allow_file(app, &dest_path);
+    Ok(dest_path.to_string_lossy().to_string())
+}
+
 /// Generates peak waveform (1200 buckets) with ffmpeg PCM decode, caches as JSON.
 /// Считает пики waveform (до 1200 бакетов) через ffmpeg PCM-декод,
 /// кэширует их в `waveforms/<itemId>.json` и возвращает массив 0..1.
@@ -891,6 +992,8 @@ pub fn import_files_impl(
             waveform: None,
             pages: None,
             bookmarks: Vec::new(),
+            trim_start: None,
+            trim_end: None,
         };
         if kind == "presentation" {
             let pages = pdf_page_count(&resolved);

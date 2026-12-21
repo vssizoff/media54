@@ -999,6 +999,23 @@ async fn ensure_pdf_page(
 }
 
 #[tauri::command]
+async fn export_item_media(
+    app: AppHandle,
+    collection_id: String,
+    item_id: String,
+    dest: String,
+    processed: bool,
+) -> Result<String, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        media::export_item_media_impl(&app2, &state, &collection_id, &item_id, &dest, processed)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn collection_export_archive(
     app: AppHandle,
     collection_id: String,
@@ -2194,6 +2211,7 @@ pub fn run() {
             video_preview_audio_set_paused,
             video_preview_audio_seek,
             video_preview_audio_stop,
+            export_item_media,
             collection_export_archive,
             collection_import_archive,
             collection_import_archive_into,

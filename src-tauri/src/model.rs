@@ -67,6 +67,14 @@ pub struct Item {
     /// Закладки на seek-слайдере (секунды от начала трека).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bookmarks: Vec<f64>,
+    /// Начало выбранного фрагмента (секунды исходного файла). Исходный
+    /// файл не изменяется: диапазон применяется при экспорте обработанной
+    /// версии.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_start: Option<f64>,
+    /// Конец выбранного фрагмента (секунды исходного файла).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_end: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -21,7 +21,6 @@ import Icon from './Icon.vue'
 import WaveformSeek from './WaveformSeek.vue'
 import VolumeSlider from './VolumeSlider.vue'
 import PdfPageThumb from './PdfPageThumb.vue'
-import VideoPreviewDialog from './VideoPreviewDialog.vue'
 
 import audioIcon from '../assets/audio.svg'
 import videoIcon from '../assets/video.svg'
@@ -93,13 +92,77 @@ const playerActive = computed(
 )
 const playing = computed(() => playerActive.value && trackPlayer.value.playing)
 const blocked = computed(() => active.value && stage.value.blocked)
-const position = computed(() => (playerActive.value ? trackPlayer.value.position : 0))
-const duration = computed(() => {
+const fullDuration = computed(() => {
   if (playerActive.value && trackPlayer.value.duration > 0) return trackPlayer.value.duration
   return props.item.media?.duration ?? 0
 })
+const trimRange = computed(() => {
+  const s = props.item.trimStart
+  const e = props.item.trimEnd
+  if (
+    s == null ||
+    e == null ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(e) ||
+    e <= s + 0.001
+  ) {
+    return null
+  }
+  const base = fullDuration.value > 0 ? fullDuration.value : e
+  const start = Math.max(0, Math.min(base, s))
+  const end = Math.max(start, Math.min(base, e))
+  if (end <= start + 0.001) return null
+  return { start, end, duration: end - start }
+})
+const hasTrim = computed(() => trimRange.value != null)
+const rawPosition = computed(() => (playerActive.value ? trackPlayer.value.position : 0))
+const duration = computed(() => (trimRange.value ? trimRange.value.duration : fullDuration.value))
+// В главном интерфейсе шкала показывает только оставленный фрагмент:
+// позиция и длительность отображаются относительно trimStart.
+const position = computed(() => {
+  const raw = Math.max(0, rawPosition.value)
+  const trim = trimRange.value
+  if (!trim) return raw
+  return Math.max(0, Math.min(trim.duration, raw - trim.start))
+})
+function toSourceTime(sec: number): number {
+  const trim = trimRange.value
+  if (!trim) return Math.max(0, sec)
+  return Math.max(trim.start, Math.min(trim.end, trim.start + sec))
+}
 
 const peaks = computed(() => waveformCache[waveformKey(props.collectionId, props.item.id)] || [])
+const displayPeaks = computed(() => {
+  const all = peaks.value
+  const trim = trimRange.value
+  if (!trim || !all.length || fullDuration.value <= 0) return all
+  if (trim.start <= 0.001 && trim.end >= fullDuration.value - 0.001) return all
+  const n = all.length
+  const from = Math.max(0, Math.min(n - 1, Math.floor((trim.start / fullDuration.value) * n)))
+  const to = Math.max(from + 1, Math.min(n, Math.ceil((trim.end / fullDuration.value) * n)))
+  return all.slice(from, to)
+})
+const displayBookmarks = computed(() => {
+  const list = props.item.bookmarks ?? []
+  const trim = trimRange.value
+  if (!trim) return list
+  return list
+    .filter(b => Number.isFinite(b) && b >= trim.start - 0.001 && b <= trim.end + 0.001)
+    .map(b => Math.max(0, Math.min(trim.duration, b - trim.start)))
+})
+function onBookmarksUpdate(relative: number[]) {
+  const trim = trimRange.value
+  if (!trim) {
+    emit('bookmarks', relative)
+    return
+  }
+  const outside = (props.item.bookmarks ?? []).filter(
+    b => !Number.isFinite(b) || b < trim.start - 0.001 || b > trim.end + 0.001
+  )
+  const inside = relative.map(b => Math.max(trim.start, Math.min(trim.end, trim.start + b)))
+  const merged = [...outside, ...inside].filter(b => Number.isFinite(b)).sort((a, b) => a - b)
+  emit('bookmarks', merged)
+}
 
 function requestWaveform() {
   if (isMedia.value && props.expanded) {
@@ -132,7 +195,7 @@ const thumbUrl = computed(() => {
 
 async function loadSeekPreview(sec: number): Promise<string | null> {
   try {
-    const path = await api.videoPreviewFrame(props.collectionId, props.item.id, sec, {
+    const path = await api.videoPreviewFrame(props.collectionId, props.item.id, toSourceTime(sec), {
       width: 320,
       live: false
     })
@@ -164,19 +227,28 @@ async function togglePlay() {
   if (props.item.type === 'label' || props.item.type === 'other') return
   try {
     if (isMedia.value) {
+      const trim = trimRange.value
       if (playerActive.value) {
         if (playing.value) {
           await api.playerPauseItem(props.collectionId, props.item.id)
-        } else if (active.value && blocked.value) {
-          // Трек сцены под заглушкой: продолжаем и возвращаем проектор.
-          await api.stageResumeReveal(props.collectionId)
         } else {
-          await api.playerResumeItem(props.collectionId, props.item.id)
+          if (trim && position.value >= duration.value - 0.05) {
+            await api.playerSeekItem(props.collectionId, props.item.id, trim.start)
+          }
+          if (active.value && blocked.value) {
+            // Трек сцены под заглушкой: продолжаем и возвращаем проектор.
+            await api.stageResumeReveal(props.collectionId)
+          } else {
+            await api.playerResumeItem(props.collectionId, props.item.id)
+          }
         }
       } else {
         // Каждый трек запускается независимо: несколько видео/аудио могут
         // играть одновременно; видео дополнительно занимает проектор.
-        await api.playerPlayItem(props.collectionId, props.item.id, { reveal: true })
+        await api.playerPlayItem(props.collectionId, props.item.id, {
+          reveal: true,
+          ...(trim ? { start: trim.start } : {})
+        })
       }
     } else {
       if (active.value) await api.stageClose(props.collectionId)
@@ -214,7 +286,7 @@ async function showOnProjector() {
   try {
     await api.stageShowItem(props.collectionId, props.item.id, {
       autoplay: true,
-      start: position.value,
+      start: toSourceTime(position.value),
       reveal: true
     })
   } catch (e) {
@@ -225,10 +297,19 @@ async function showOnProjector() {
 async function showMedia(reveal = true) {
   if (isMedia.value) {
     if (playerActive.value) return
+    const trim = trimRange.value
     if (props.item.type === 'video') {
-      await api.stageShowItem(props.collectionId, props.item.id, { autoplay: true, reveal })
+      await api.stageShowItem(props.collectionId, props.item.id, {
+        autoplay: true,
+        ...(trim ? { start: trim.start } : {}),
+        reveal
+      })
     } else {
-      await api.playerPlayItem(props.collectionId, props.item.id)
+      await api.playerPlayItem(
+        props.collectionId,
+        props.item.id,
+        trim ? { start: trim.start } : undefined
+      )
     }
   } else {
     await api.stageShowItem(props.collectionId, props.item.id, {
@@ -277,21 +358,50 @@ async function fadeOutPauseBlock() {
 
 async function onSeek(sec: number) {
   try {
+    const absolute = toSourceTime(sec)
     if (playerActive.value) {
-      await api.playerSeekItem(props.collectionId, props.item.id, sec)
+      await api.playerSeekItem(props.collectionId, props.item.id, absolute)
     } else if (props.item.type === 'video') {
       await api.stageShowItem(props.collectionId, props.item.id, {
         autoplay: true,
-        start: sec,
+        start: absolute,
         reveal: true
       })
     } else {
-      await api.playerPlayItem(props.collectionId, props.item.id, { start: sec })
+      await api.playerPlayItem(props.collectionId, props.item.id, { start: absolute })
     }
   } catch (e) {
     reportError(e)
   }
 }
+
+// Не даём воспроизведению выйти за конец выбранного фрагмента.
+let trimStopPending = false
+watch(
+  [() => rawPosition.value, () => playing.value, () => trimRange.value?.end ?? null],
+  () => {
+    if (!playing.value) {
+      trimStopPending = false
+      return
+    }
+    const trim = trimRange.value
+    if (!trim) return
+    if (rawPosition.value < trim.end - 0.03 || trimStopPending) return
+    trimStopPending = true
+    const collectionId = props.collectionId
+    const itemId = props.item.id
+    void (async () => {
+      try {
+        await api.playerSeekItem(collectionId, itemId, trim.end)
+        await api.playerPauseItem(collectionId, itemId)
+      } catch (e) {
+        console.warn('[trim] end pause failed', e)
+      } finally {
+        trimStopPending = false
+      }
+    })()
+  }
+)
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) sec = 0
@@ -334,7 +444,6 @@ const pagesOpen = ref(false)
 function openPages() {
   pagesOpen.value = true
 }
-const previewOpen = ref(false)
 function choosePage(p: number) {
   pagesOpen.value = false
   void setPage(p)
@@ -403,6 +512,13 @@ function onHeaderClick(e: MouseEvent) {
           </span>
           <span v-if="missing" class="missing-badge">файл не найден</span>
           <span v-if="isMedia && duration" class="track-duration">{{ formatTime(duration) }}</span>
+          <span
+            v-if="isMedia && hasTrim"
+            class="trim-badge"
+            :title="`Выбран фрагмент: ${formatTime(item.trimStart ?? 0)} — ${formatTime(item.trimEnd ?? 0)}`"
+          >
+            обрезка
+          </span>
         </template>
       </div>
 
@@ -466,11 +582,11 @@ function onHeaderClick(e: MouseEvent) {
           <WaveformSeek
             :duration="duration"
             :position="position"
-            :peaks="peaks"
-            :bookmarks="item.bookmarks"
+            :peaks="displayPeaks"
+            :bookmarks="displayBookmarks"
             :preview-loader="item.type === 'video' && !missing ? loadSeekPreview : null"
             @seek="onSeek"
-            @update:bookmarks="value => emit('bookmarks', value)"
+            @update:bookmarks="onBookmarksUpdate"
           />
         </div>
         <div class="controls-row">
@@ -509,16 +625,6 @@ function onHeaderClick(e: MouseEvent) {
             @click="pauseAndBlock"
           >
             <Icon :src="pauseBlockIcon" />
-          </button>
-          <button
-            v-if="item.type === 'video'"
-            class="btn small ghost icon"
-            :disabled="missing"
-            data-tip="Предпросмотр видео"
-            aria-label="Предпросмотр видео"
-            @click="previewOpen = true"
-          >
-            <Icon :src="videoIcon" />
           </button>
           <button
             v-if="item.type === 'video' && playerActive && !active"
@@ -654,19 +760,6 @@ function onHeaderClick(e: MouseEvent) {
       </template>
     </div>
 
-    <VideoPreviewDialog
-      v-if="previewOpen && item.type === 'video'"
-      :collection-id="collectionId"
-      :item-id="item.id"
-      :title="item.title"
-      :duration="duration"
-      :initial-position="position"
-      :bookmarks="item.bookmarks"
-      :peaks="peaks"
-      :poster="thumbUrl"
-      @close="previewOpen = false"
-      @bookmarks="value => emit('bookmarks', value)"
-    />
   </article>
 </template>
 
@@ -778,6 +871,16 @@ function onHeaderClick(e: MouseEvent) {
   font-size: 11px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.trim-badge {
+  font-size: 10px;
+  color: var(--accent);
+  border: 1px solid rgba(111, 227, 161, 0.4);
+  background: rgba(111, 227, 161, 0.08);
+  border-radius: 999px;
+  padding: 1px 6px;
+  white-space: nowrap;
   flex: none;
 }
 .missing-badge {

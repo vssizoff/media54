@@ -25,6 +25,8 @@ const props = defineProps<{
   duration: number
   initialPosition?: number
   bookmarks?: number[]
+  trimStart?: number
+  trimEnd?: number
   peaks?: number[]
   poster?: string
 }>()
@@ -284,6 +286,8 @@ onBeforeUnmount(() => {
                 :position="currentSec"
                 :peaks="peaks"
                 :bookmarks="bookmarks"
+                :trim-start="trimStart"
+                :trim-end="trimEnd"
                 @seek="onSeek"
                 @update:bookmarks="value => emit('bookmarks', value)"
               />

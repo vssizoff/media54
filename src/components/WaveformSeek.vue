@@ -11,6 +11,9 @@ const props = defineProps<{
   position: number
   peaks?: number[]
   bookmarks?: number[]
+  /** Сохранённый диапазон обрезки (только отображение на шкале). */
+  trimStart?: number
+  trimEnd?: number
   disabled?: boolean
   /** Загрузчик кадра предпросмотра (для видео); при наведении показывает кадр на времени. */
   previewLoader?: ((sec: number) => Promise<string | null>) | null
@@ -81,6 +84,24 @@ const safeDuration = computed(() => (props.duration > 0 ? props.duration : 0))
 const ratio = computed(() => {
   if (!safeDuration.value) return 0
   return Math.max(0, Math.min(1, props.position / safeDuration.value))
+})
+const trimRange = computed(() => {
+  const s = props.trimStart
+  const e = props.trimEnd
+  if (
+    s == null ||
+    e == null ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(e) ||
+    e <= s + 0.001
+  ) {
+    return null
+  }
+  const duration = safeDuration.value || e
+  const start = Math.max(0, Math.min(duration, s))
+  const end = Math.max(start, Math.min(duration, e))
+  if (end <= start + 0.001) return null
+  return { start, end }
 })
 const bookmarkList = computed(() =>
   (props.bookmarks ?? []).filter(
@@ -153,7 +174,26 @@ function draw() {
     ctx.fillStyle = 'rgba(111, 227, 161, 0.9)'
     ctx.fillRect(0, mid - 1, playedW, 2)
   }
-  // playhead
+  // Выбранный диапазон обрезки: выделяем фрагмент и затемняем всё вне него.
+  const trim = trimRange.value
+  if (trim && safeDuration.value > 0) {
+    const x1 = Math.max(0, Math.min(w, (trim.start / safeDuration.value) * w))
+    const x2 = Math.max(0, Math.min(w, (trim.end / safeDuration.value) * w))
+    ctx.fillStyle = 'rgba(111, 227, 161, 0.16)'
+    ctx.fillRect(x1, 0, Math.max(0, x2 - x1), h)
+    ctx.fillStyle = 'rgba(2, 6, 10, 0.68)'
+    if (x1 > 0) ctx.fillRect(0, 0, x1, h)
+    if (x2 < w) ctx.fillRect(x2, 0, w - x2, h)
+    // Границы фрагмента и небольшие «ручки» сверху/снизу.
+    ctx.fillStyle = 'rgba(111, 227, 161, 0.98)'
+    ctx.fillRect(Math.max(0, Math.min(w - 2, x1 - 1)), 0, 2, h)
+    ctx.fillRect(Math.max(0, Math.min(w - 2, x2 - 1)), 0, 2, h)
+    ctx.fillStyle = 'rgba(111, 227, 161, 0.98)'
+    ctx.fillRect(Math.max(0, Math.min(w - 7, x1 - 3)), 0, 7, 3)
+    ctx.fillRect(Math.max(0, Math.min(w - 7, x2 - 4)), 0, 7, 3)
+    ctx.fillRect(Math.max(0, Math.min(w - 7, x1 - 3)), h - 3, 7, 3)
+    ctx.fillRect(Math.max(0, Math.min(w - 7, x2 - 4)), h - 3, 7, 3)
+  }
   // bookmarks: вертикальные полосы на слайдере
   if (safeDuration.value > 0) {
     const activeIdx = hoveredBookmark.value
@@ -384,7 +424,14 @@ onBeforeUnmount(() => {
   resetHoverPreview()
 })
 watch(
-  [() => props.position, () => props.peaks, () => props.duration, () => props.bookmarks],
+  [
+    () => props.position,
+    () => props.peaks,
+    () => props.duration,
+    () => props.bookmarks,
+    () => props.trimStart,
+    () => props.trimEnd
+  ],
   () => draw(),
   { deep: false }
 )
@@ -419,7 +466,10 @@ watch(
     </div>
     <div class="seek-times">
       <span>{{ formatTime(position) }}</span>
-      <span class="seek-peaks-hint" v-if="!peaks || !peaks.length">waveform…</span>
+      <span v-if="trimRange" class="seek-trim-hint">
+        фрагмент {{ formatTime(trimRange.start) }} — {{ formatTime(trimRange.end) }}
+      </span>
+      <span v-else-if="!peaks || !peaks.length" class="seek-peaks-hint">waveform…</span>
       <span>{{ formatTime(duration) }}</span>
     </div>
     <Teleport to="body">
@@ -482,6 +532,12 @@ canvas {
 }
 .seek-peaks-hint {
   opacity: 0.6;
+}
+.seek-trim-hint {
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .seek-hover-preview {
   position: fixed;

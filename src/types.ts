@@ -36,6 +36,10 @@ export interface Track {
   pages?: number
   /** Закладки на seek-слайдере (секунды от начала трека). */
   bookmarks?: number[]
+  /** Начало выбранного фрагмента (секунды). Файл не обрезается физически. */
+  trimStart?: number
+  /** Конец выбранного фрагмента (секунды). */
+  trimEnd?: number
 }
 
 export interface Collection {

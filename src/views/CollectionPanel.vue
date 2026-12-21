@@ -17,7 +17,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { UnlistenFn } from '@tauri-apps/api/event'
-import { api, assetUrl } from '../api'
+import { api, assetForItem, assetUrl } from '../api'
 import {
   appState,
   emptyPlayer,
@@ -39,6 +39,8 @@ import VolumeSlider from '../components/VolumeSlider.vue'
 import VuMeter from '../components/VuMeter.vue'
 import PdfPageThumb from '../components/PdfPageThumb.vue'
 import VideoPreview from '../components/VideoPreview.vue'
+import VideoPreviewDialog from '../components/VideoPreviewDialog.vue'
+import TrimDialog from '../components/TrimDialog.vue'
 
 import audioIcon from '../assets/audio.svg'
 import videoIcon from '../assets/video.svg'
@@ -174,6 +176,70 @@ const importProgress = ref<ImportProgress | null>(null)
 const archiveProgress = ref<ArchiveProgress | null>(null)
 /** Модалка частичного экспорта выбранных треков в `.m54.zip`. */
 const exportSelection = ref<{ ids: string[]; includeReferenced: boolean } | null>(null)
+/** Диалог обрезки выбранного аудио/видео трека. */
+const trimTargetId = ref<string | null>(null)
+/** Модальное окно предпросмотра видео. */
+const previewTargetId = ref<string | null>(null)
+/** Идёт экспорт отдельного медиафайла (исходного или обработанного). */
+const mediaExportBusy = ref(false)
+
+function hasTrim(item: Track): boolean {
+  const s = item.trimStart
+  const e = item.trimEnd
+  return (
+    s != null &&
+    e != null &&
+    Number.isFinite(s) &&
+    Number.isFinite(e) &&
+    e > s + 0.001
+  )
+}
+
+function itemDuration(item: Track): number {
+  return item.media?.duration && item.media.duration > 0 ? item.media.duration : 0
+}
+
+const trimTarget = computed<Track | null>(() => {
+  if (!trimTargetId.value) return null
+  return items.value.find(i => i.id === trimTargetId.value) ?? null
+})
+const trimPeaks = computed<number[]>(() => {
+  const item = trimTarget.value
+  if (!item) return []
+  return waveformCache[waveformKey(props.collectionId, item.id)] || []
+})
+const trimPreviewLoader = computed<((sec: number) => Promise<string | null>) | null>(() => {
+  const item = trimTarget.value
+  if (!item || item.type !== 'video' || missing.value.has(item.id)) return null
+  return loadTrimPreview
+})
+async function loadTrimPreview(sec: number): Promise<string | null> {
+  const item = trimTarget.value
+  if (!item || item.type !== 'video') return null
+  try {
+    const path = await api.videoPreviewFrame(props.collectionId, item.id, sec, {
+      width: 320,
+      live: false
+    })
+    return assetUrl(path)
+  } catch (e) {
+    console.warn('[trim-preview] failed', e)
+    return null
+  }
+}
+const previewTarget = computed<Track | null>(() => {
+  if (!previewTargetId.value) return null
+  return items.value.find(i => i.id === previewTargetId.value) ?? null
+})
+const previewPeaks = computed<number[]>(() => {
+  const item = previewTarget.value
+  if (!item) return []
+  return waveformCache[waveformKey(props.collectionId, item.id)] || []
+})
+const previewPoster = computed(() => {
+  const item = previewTarget.value
+  return item?.thumb ? assetForItem(dir.value, item.thumb) : ''
+})
 
 /** Является ли путь архивом коллекции/плейлиста Media54. */
 function isArchivePath(path: string): boolean {
@@ -323,6 +389,137 @@ function onRenameTrack(item: Track, title: string) {
 function onTrackBookmarks(item: Track, bookmarks: number[]) {
   item.bookmarks = bookmarks
   void flushSave()
+}
+
+/* ---------------------- Обрезка, предпросмотр, дублирование -------------- */
+function openTrim(item: Track) {
+  if (item.type !== 'audio' && item.type !== 'video') return
+  if (missing.value.has(item.id)) return
+  trimTargetId.value = item.id
+  void loadWaveform(props.collectionId, item.id)
+}
+
+function openPreview(item: Track) {
+  if (item.type !== 'video') return
+  if (missing.value.has(item.id)) return
+  previewTargetId.value = item.id
+  void loadWaveform(props.collectionId, item.id)
+}
+
+function applyTrim(itemId: string, start?: number, end?: number) {
+  if (!collection.value) return
+  const item = collection.value.items.find(i => i.id === itemId)
+  if (!item) return
+  trimTargetId.value = null
+  if (start == null || end == null) {
+    delete item.trimStart
+    delete item.trimEnd
+  } else {
+    const dur = itemDuration(item)
+    const s = Math.max(0, start)
+    let e = end
+    if (dur > 0) e = Math.min(dur, e)
+    if (
+      !Number.isFinite(s) ||
+      !Number.isFinite(e) ||
+      e <= s + 0.001 ||
+      (dur > 0 && s <= 0.001 && e >= dur - 0.001)
+    ) {
+      delete item.trimStart
+      delete item.trimEnd
+    } else {
+      item.trimStart = s
+      item.trimEnd = e
+    }
+  }
+  void flushSave()
+  flash(hasTrim(item) ? 'Обрезка сохранена' : 'Обрезка снята')
+}
+
+function duplicateTrack(item: Track, targetIds?: string[]) {
+  if (!collection.value) return
+  const ids = new Set(targetIds && targetIds.length ? targetIds : [item.id])
+  const list = collection.value.items
+  const originals = list.filter(i => ids.has(i.id))
+  if (!originals.length) return
+  const clones = originals.map(original => {
+    const clone: Track = JSON.parse(JSON.stringify(original)) as Track
+    clone.id = uuid()
+    clone.title = original.title ? `${original.title} (копия)` : 'Копия'
+    return clone
+  })
+  if (originals.length > 1) {
+    let lastIndex = -1
+    list.forEach((i, idx) => {
+      if (ids.has(i.id)) lastIndex = idx
+    })
+    list.splice(lastIndex + 1, 0, ...clones)
+  } else {
+    const idx = list.findIndex(i => i.id === originals[0].id)
+    if (idx >= 0) list.splice(idx + 1, 0, ...clones)
+  }
+  void flushSave()
+  flash(clones.length > 1 ? `Дублировано треков: ${clones.length}` : 'Трек продублирован')
+}
+
+function sourceExtension(item: Track): string {
+  const path = item.source?.path ?? ''
+  const match = /\.([A-Za-z0-9]+)$/.exec(path)
+  if (match) return match[1].toLowerCase()
+  if (item.type === 'audio') return 'mp3'
+  if (item.type === 'image') return 'png'
+  return 'mp4'
+}
+
+function sanitizeFilename(name: string): string {
+  const cleaned = name.replace(/[\\/:*?"<>|]+/g, '_').trim()
+  return cleaned || 'трек'
+}
+
+async function exportItemMedia(item: Track, processed: boolean) {
+  if (item.type !== 'audio' && item.type !== 'video' && item.type !== 'image') return
+  if (mediaExportBusy.value) return
+  if (!item.source || missing.value.has(item.id)) {
+    flash('Исходный файл трека не найден')
+    return
+  }
+  try {
+    await flushSave()
+    const trimmed = hasTrim(item)
+    const ext = sourceExtension(item)
+    const suffix = processed ? ' (обработанное)' : trimmed ? ' (исходное)' : ''
+    const kindLabel =
+      item.type === 'video' ? 'Видео' : item.type === 'image' ? 'Изображение' : 'Аудио'
+    const dest = await saveDialog({
+      title: processed
+        ? 'Экспорт обработанного файла'
+        : trimmed
+          ? 'Экспорт исходного файла'
+          : 'Экспорт файла',
+      defaultPath: `${sanitizeFilename(item.title)}${suffix}.${ext}`,
+      filters: [
+        {
+          name: kindLabel,
+          extensions: [ext]
+        }
+      ]
+    })
+    if (!dest) return
+    const destPath = Array.isArray(dest) ? dest[0] : dest
+    if (!destPath) return
+    mediaExportBusy.value = true
+    await api.exportItemMedia(props.collectionId, item.id, destPath, processed && trimmed)
+    flash(
+      processed && trimmed
+        ? `Экспортировано обработанное: ${item.title}`
+        : `Экспортировано: ${item.title}`
+    )
+  } catch (e) {
+    error.value = `Ошибка экспорта: ${e}`
+    flash(`Ошибка экспорта: ${e}`)
+  } finally {
+    mediaExportBusy.value = false
+  }
 }
 function applyRenameModal() {
   const target = renameTarget.value
@@ -600,6 +797,57 @@ const contextItems = computed<ContextMenuItem[]>(() => {
     : item
       ? [item.id]
       : []
+  const singleMedia =
+    !!item &&
+    targets.length === 1 &&
+    (item.type === 'audio' || item.type === 'video' || item.type === 'image')
+  const trimmed = !!item && hasTrim(item)
+  const mediaBlocked =
+    !item ||
+    !item.source ||
+    missing.value.has(item.id) ||
+    mediaExportBusy.value
+
+  const mediaItems: ContextMenuItem[] = []
+  if (singleMedia && item) {
+    if (item.type === 'audio' || item.type === 'video') {
+      mediaItems.push({
+        label: 'Обрезка',
+        disabled: missing.value.has(item.id),
+        action: () => openTrim(item)
+      })
+    }
+    if (item.type === 'video') {
+      mediaItems.push({
+        label: 'Предпросмотр',
+        icon: videoIcon,
+        disabled: missing.value.has(item.id),
+        action: () => openPreview(item)
+      })
+    }
+    if (trimmed) {
+      mediaItems.push({
+        label: 'Экспортировать исходное',
+        icon: exportIcon,
+        disabled: mediaBlocked,
+        action: () => void exportItemMedia(item, false)
+      })
+      mediaItems.push({
+        label: 'Экспортировать обработанное',
+        icon: exportIcon,
+        disabled: mediaBlocked,
+        action: () => void exportItemMedia(item, true)
+      })
+    } else {
+      mediaItems.push({
+        label: 'Экспортировать',
+        icon: exportIcon,
+        disabled: mediaBlocked,
+        action: () => void exportItemMedia(item, false)
+      })
+    }
+  }
+
   return [
     { label: 'Добавить файл ниже', action: () => void pickFiles(idx + 1) },
     { label: 'Добавить метку ниже', action: () => void addLabelAt(idx + 1) },
@@ -619,6 +867,15 @@ const contextItems = computed<ContextMenuItem[]>(() => {
         if (item) renameTarget.value = { id: item.id, value: item.title }
       }
     },
+    {
+      label: 'Дублировать',
+      disabled: !targets.length,
+      action: () => {
+        if (item) duplicateTrack(item, targets)
+      }
+    },
+    ...(mediaItems.length ? [{ separator: true, label: '' }, ...mediaItems] : []),
+    { separator: true, label: '' },
     {
       label: targets.length > 1 ? `Экспорт выбранных (${targets.length})` : 'Экспорт трека в архив',
       icon: exportIcon,
@@ -1565,6 +1822,41 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </Teleport>
+
+    <!-- Обрезка аудио/видео -->
+    <TrimDialog
+      v-if="trimTarget"
+      :key="trimTarget.id"
+      :title="trimTarget.title"
+      :kind="trimTarget.type === 'video' ? 'video' : 'audio'"
+      :duration="itemDuration(trimTarget)"
+      :peaks="trimPeaks"
+      :bookmarks="trimTarget.bookmarks"
+      :initial-start="trimTarget.trimStart"
+      :initial-end="trimTarget.trimEnd"
+      :preview-loader="trimPreviewLoader"
+      @close="trimTargetId = null"
+      @save="(start, end) => trimTarget && applyTrim(trimTarget.id, start, end)"
+      @clear="() => trimTarget && applyTrim(trimTarget.id)"
+      @update:bookmarks="value => trimTarget && onTrackBookmarks(trimTarget, value)"
+    />
+
+    <!-- Предпросмотр видео из контекстного меню -->
+    <VideoPreviewDialog
+      v-if="previewTarget"
+      :key="previewTarget.id"
+      :collection-id="collectionId"
+      :item-id="previewTarget.id"
+      :title="previewTarget.title"
+      :duration="itemDuration(previewTarget)"
+      :bookmarks="previewTarget.bookmarks"
+      :trim-start="previewTarget.trimStart"
+      :trim-end="previewTarget.trimEnd"
+      :peaks="previewPeaks"
+      :poster="previewPoster"
+      @close="previewTargetId = null"
+      @bookmarks="value => previewTarget && onTrackBookmarks(previewTarget, value)"
+    />
 
     <!-- Тост-уведомление -->
     <Transition name="toast">

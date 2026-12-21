@@ -83,6 +83,18 @@ export const api = {
     invoke<void>('video_preview_audio_seek', { itemId, sec }),
   videoPreviewAudioStop: (itemId: string) =>
     invoke<void>('video_preview_audio_stop', { itemId }),
+  exportItemMedia: (
+    collectionId: string,
+    itemId: string,
+    dest: string,
+    processed: boolean
+  ) =>
+    invoke<string>('export_item_media', {
+      collectionId,
+      itemId,
+      dest,
+      processed
+    }),
   exportArchive: (
     collectionId: string,
     dest: string,

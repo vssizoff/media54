@@ -676,6 +676,8 @@ pub fn import_archive_into_collection_impl(
                 waveform: None,
                 pages: None,
                 bookmarks: track.bookmarks,
+                trim_start: None,
+                trim_end: None,
             });
         }
     } else {
