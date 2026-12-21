@@ -224,6 +224,21 @@ pub fn runtime_binary(tool: &str) -> PathBuf {
     PathBuf::from(file_name)
 }
 
+/// Создаёт `Command` для внешней утилиты. На Windows скрывает консольное
+/// окно дочернего процесса (`CREATE_NO_WINDOW`), чтобы при запуске из
+/// GUI-приложения не открывались и не мелькали окна консоли
+/// ffmpeg/ffprobe/pdfinfo/pdftoppm/mpv/helper'а.
+pub fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn open_projector_native(
     app: &AppHandle,
     collection_id: String,
@@ -236,7 +251,7 @@ fn open_projector_native(
     }
     let (x, y, width, height) = geometry;
     let helper_path = projector_helper_path(app);
-    let mut command = Command::new(&helper_path);
+    let mut command = hidden_command(&helper_path);
     #[cfg(target_os = "linux")]
     {
         command.env("QT_QPA_PLATFORM", "xcb");
@@ -257,13 +272,6 @@ fn open_projector_native(
                 }
             }
         }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // Не показывать консоль helper'а при запуске из GUI-приложения.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command
         .args([
@@ -2140,7 +2148,7 @@ fn check_runtime_impl(app: &AppHandle) -> Vec<String> {
         ("pdftoppm", "-v"),
         ("pdfinfo", "-v"),
     ] {
-        let ok = Command::new(runtime_binary(tool))
+        let ok = hidden_command(runtime_binary(tool))
             .arg(flag)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

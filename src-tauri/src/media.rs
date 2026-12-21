@@ -13,7 +13,6 @@ use serde_json::Value;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -39,7 +38,7 @@ pub fn classify_ext(path: &str) -> String {
 
 /// Запускает `ffprobe` и извлекает длительность, кодеки, размеры, наличие аудио.
 pub fn probe_media(path: &Path) -> Result<MediaMeta, String> {
-    let output = Command::new(crate::runtime_binary("ffprobe"))
+    let output = crate::hidden_command(crate::runtime_binary("ffprobe"))
         .args([
             "-v",
             "quiet",
@@ -108,7 +107,7 @@ pub fn pdf_page_count(path: &Path) -> u32 {
             .unwrap_or(1)
             .max(1);
     }
-    let output = Command::new(crate::runtime_binary("pdfinfo"))
+    let output = crate::hidden_command(crate::runtime_binary("pdfinfo"))
         .arg(path)
         .output();
     if let Ok(out) = output {
@@ -128,7 +127,7 @@ pub fn pdf_page_count(path: &Path) -> u32 {
 }
 
 fn run_checked(bin: &str, args: &[&str]) -> Result<(), String> {
-    let output = Command::new(crate::runtime_binary(bin))
+    let output = crate::hidden_command(crate::runtime_binary(bin))
         .args(args)
         .output()
         .map_err(|e| format!("{bin} spawn: {e}"))?;
@@ -598,7 +597,7 @@ pub fn export_item_media_impl(
         return Err("Некорректный диапазон обрезки".into());
     }
     let duration = end - start;
-    let mut cmd = Command::new(crate::runtime_binary("ffmpeg"));
+    let mut cmd = crate::hidden_command(crate::runtime_binary("ffmpeg"));
     cmd.args([
         "-y",
         "-v",
@@ -663,7 +662,7 @@ pub fn ensure_waveform(
         .as_ref()
         .ok_or_else(|| "item has no source".to_string())?;
     let media = resolve_item_path(dir, src);
-    let output = Command::new(crate::runtime_binary("ffmpeg"))
+    let output = crate::hidden_command(crate::runtime_binary("ffmpeg"))
         .args([
             "-v",
             "error",

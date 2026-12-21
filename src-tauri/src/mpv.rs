@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 #[cfg(windows)]
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -370,7 +370,7 @@ pub fn spawn_player(
     let ipc_path = format!("/tmp/media54-mpv-{}.sock", token);
     #[cfg(windows)]
     let ipc_path = format!(r"\\.\pipe\media54-mpv-{}", token);
-    let mut cmd = Command::new(crate::runtime_binary("mpv"));
+    let mut cmd = crate::hidden_command(crate::runtime_binary("mpv"));
     cmd.arg("--no-config")
         .arg("--no-terminal")
         .arg("--idle=no")
@@ -476,7 +476,7 @@ impl ProjectorVideo {
         let socket = format!("/tmp/media54-output-{token}.sock");
         #[cfg(windows)]
         let socket = format!(r"\\.\pipe\media54-output-{token}");
-        let mut command = Command::new(crate::runtime_binary("mpv"));
+        let mut command = crate::hidden_command(crate::runtime_binary("mpv"));
         #[cfg(target_os = "linux")]
         command.arg("--gpu-context=x11egl");
         let mut child = command
