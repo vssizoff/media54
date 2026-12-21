@@ -292,6 +292,20 @@ function clearSelection() {
   lastClickedId = null
 }
 
+/** Выбирает метку и все элементы до следующей метки (не включая её). */
+function selectLabelGroup(labelId: string) {
+  const list = items.value
+  const start = list.findIndex(i => i.id === labelId)
+  if (start < 0) return
+  const ids = new Set<string>()
+  for (let i = start; i < list.length; i++) {
+    if (i > start && list[i].type === 'label') break
+    ids.add(list[i].id)
+  }
+  selected.value = ids
+  lastClickedId = labelId
+}
+
 /* --------------------------- Раскрытие карточек ------------------------ */
 function toggleExpand(id: string) {
   const next = new Set(collapsed.value)
@@ -585,6 +599,14 @@ const contextItems = computed<ContextMenuItem[]>(() => {
   return [
     { label: 'Добавить файл ниже', action: () => void pickFiles(idx + 1) },
     { label: 'Добавить метку ниже', action: () => void addLabelAt(idx + 1) },
+    ...(item?.type === 'label'
+      ? [
+          {
+            label: 'Выбрать группу',
+            action: () => selectLabelGroup(item.id)
+          }
+        ]
+      : []),
     { separator: true, label: '' },
     {
       label: 'Переименовать',

@@ -359,7 +359,7 @@ function onHeaderClick(e: MouseEvent) {
     @contextmenu.prevent.stop="emit('contextmenu', $event)"
   >
     <header class="track-header" @click="onHeaderClick" @dblclick="!isLabel && emit('toggle-expand')">
-      <div v-if="!isLabel" class="drag-handle no-select" data-tip="Перетащить">
+      <div class="drag-handle no-select" data-tip="Перетащить">
         <Icon
           :src="dragIcon"
           class="drag-icon"
@@ -370,7 +370,6 @@ function onHeaderClick(e: MouseEvent) {
         />
       </div>
       <input
-        v-if="!isLabel"
         type="checkbox"
         class="track-check no-select"
         :checked="selected"
