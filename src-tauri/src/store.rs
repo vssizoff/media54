@@ -361,6 +361,7 @@ pub fn migrate_legacy(app: &AppHandle, data_dir: &Path) -> Vec<String> {
                     thumb: None,
                     waveform: None,
                     pages: None,
+                    bookmarks: Vec::new(),
                 });
                 continue;
             }
@@ -385,6 +386,7 @@ pub fn migrate_legacy(app: &AppHandle, data_dir: &Path) -> Vec<String> {
                 } else {
                     None
                 },
+                bookmarks: Vec::new(),
             };
             if kind == "presentation" && p.is_dir() {
                 // legacy rasterized PDF: pages are <dir>/1.png, 2.png...

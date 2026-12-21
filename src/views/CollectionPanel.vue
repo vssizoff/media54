@@ -320,6 +320,10 @@ function onRenameTrack(item: Track, title: string) {
   item.title = title
   void flushSave()
 }
+function onTrackBookmarks(item: Track, bookmarks: number[]) {
+  item.bookmarks = bookmarks
+  void flushSave()
+}
 function applyRenameModal() {
   const target = renameTarget.value
   renameTarget.value = null
@@ -1246,6 +1250,7 @@ onBeforeUnmount(() => {
                 @dragstart="e => onDragStart(e, item, index)"
                 @dragend="onDragEnd"
                 @rename="title => onRenameTrack(item, title)"
+                @bookmarks="value => onTrackBookmarks(item, value)"
                 @volume="value => onTrackVolume(item, value)"
                 @delete="requestDelete([item.id])"
                 @contextmenu="e => openContextMenu(e, item)"

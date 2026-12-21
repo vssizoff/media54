@@ -2145,6 +2145,7 @@ pub fn run() {
             playlist::playlist_next,
             playlist::playlist_prev,
             playlist::playlist_fade_out_pause,
+            playlist::playlist_set_bookmarks,
             playlist::playlist_seek
         ])
         .build(tauri::generate_context!())

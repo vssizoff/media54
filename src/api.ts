@@ -191,6 +191,8 @@ export const api = {
   playlistPrev: (playlistId: string) => invoke<void>('playlist_prev', { playlistId }),
   playlistFadeOutPause: (playlistId: string) =>
     invoke<void>('playlist_fade_out_pause', { playlistId }),
+  playlistSetBookmarks: (playlistId: string, trackId: string, bookmarks: number[]) =>
+    invoke<Playlist>('playlist_set_bookmarks', { playlistId, trackId, bookmarks }),
   playlistSeek: (playlistId: string, sec: number) =>
     invoke<void>('playlist_seek', { playlistId, sec }),
   playlistExportArchive: (playlistId: string, dest: string, trackIds?: string[]) =>

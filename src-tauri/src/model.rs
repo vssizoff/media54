@@ -64,6 +64,9 @@ pub struct Item {
     pub waveform: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<u32>,
+    /// Закладки на seek-слайдере (секунды от начала трека).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -225,6 +228,9 @@ pub struct PlaylistTrack {
     pub path: String,
     #[serde(default)]
     pub duration: f64,
+    /// Закладки на seek-слайдере (секунды от начала трека).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bookmarks: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

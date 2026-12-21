@@ -394,6 +394,7 @@ pub async fn playlist_add_tracks(
                 title,
                 path: path.to_string_lossy().to_string(),
                 duration,
+                bookmarks: Vec::new(),
             });
         }
         if added_tracks.is_empty() {
@@ -683,6 +684,33 @@ pub fn playlist_fade_out_pause(
         let _ = rt2.apply_effective_volume(target);
     });
     Ok(())
+}
+
+#[tauri::command]
+pub fn playlist_set_bookmarks(
+    app: AppHandle,
+    state: State<AppState>,
+    playlist_id: String,
+    track_id: String,
+    bookmarks: Vec<f64>,
+) -> Result<Playlist, String> {
+    let mut playlist = ensure_loaded(&state, &playlist_id)?;
+    let Some(track) = playlist.tracks.iter_mut().find(|t| t.id == track_id) else {
+        return Err("Трек не найден в плейлисте".into());
+    };
+    let duration = track.duration;
+    let mut cleaned: Vec<f64> = bookmarks
+        .into_iter()
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .collect();
+    if duration > 0.0 {
+        cleaned.retain(|s| *s <= duration + 0.001);
+    }
+    cleaned.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    cleaned.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+    track.bookmarks = cleaned;
+    save_playlist(&app, &state, &mut playlist)?;
+    Ok(playlist)
 }
 
 #[tauri::command]

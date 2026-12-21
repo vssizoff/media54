@@ -34,6 +34,8 @@ export interface Track {
   thumb?: string
   waveform?: string
   pages?: number
+  /** Закладки на seek-слайдере (секунды от начала трека). */
+  bookmarks?: number[]
 }
 
 export interface Collection {
@@ -133,6 +135,8 @@ export interface PlaylistTrack {
   title: string
   path: string
   duration: number
+  /** Закладки на seek-слайдере (секунды от начала трека). */
+  bookmarks?: number[]
 }
 
 export interface Playlist {

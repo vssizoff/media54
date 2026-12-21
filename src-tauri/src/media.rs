@@ -890,6 +890,7 @@ pub fn import_files_impl(
             thumb: None,
             waveform: None,
             pages: None,
+            bookmarks: Vec::new(),
         };
         if kind == "presentation" {
             let pages = pdf_page_count(&resolved);

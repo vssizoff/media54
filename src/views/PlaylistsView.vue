@@ -4,7 +4,7 @@
   после последнего запускается первый (повтор по кругу).
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { UnlistenFn } from '@tauri-apps/api/event'
@@ -39,6 +39,11 @@ const busy = ref(false)
 const error = ref('')
 const archiveProgress = ref<{ phase: string; done: number; total: number } | null>(null)
 const seekDraft = ref<number | null>(null)
+const seekWrap = ref<HTMLElement | null>(null)
+const seekHoverX = ref<number | null>(null)
+const seekHoverSec = ref<number | null>(null)
+const seekHoverWidth = ref(0)
+const BOOKMARK_HIT_PX = 7
 
 const trackArea = ref<HTMLElement | null>(null)
 const draggingTrackId = ref<string | null>(null)
@@ -129,6 +134,108 @@ const displayPosition = computed(() =>
   seekDraft.value != null ? seekDraft.value : playback.value.position
 )
 const displayDuration = computed(() => playback.value.duration || currentTrack.value?.duration || 0)
+const currentBookmarks = computed(() => {
+  const dur = displayDuration.value
+  return [...(currentTrack.value?.bookmarks ?? [])]
+    .filter(b => Number.isFinite(b) && b >= 0 && (!dur || b <= dur + 0.001))
+    .sort((a, b) => a - b)
+})
+const hoveredBookmarkIndex = computed(() => {
+  if (seekHoverX.value == null || !seekHoverWidth.value || displayDuration.value <= 0) return -1
+  let best = -1
+  let bestDist = BOOKMARK_HIT_PX
+  for (let i = 0; i < currentBookmarks.value.length; i++) {
+    const bx = (currentBookmarks.value[i] / displayDuration.value) * seekHoverWidth.value
+    const dist = Math.abs(bx - seekHoverX.value)
+    if (dist <= bestDist) {
+      best = i
+      bestDist = dist
+    }
+  }
+  return best
+})
+
+function onSeekPointerMove(e: PointerEvent) {
+  const host = seekWrap.value
+  if (!host) return
+  const rect = host.getBoundingClientRect()
+  if (rect.width <= 0 || displayDuration.value <= 0) {
+    seekHoverX.value = null
+    seekHoverSec.value = null
+    return
+  }
+  const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left))
+  seekHoverWidth.value = rect.width
+  seekHoverX.value = x
+  seekHoverSec.value = (x / rect.width) * displayDuration.value
+}
+
+function onSeekPointerLeave() {
+  seekHoverX.value = null
+  seekHoverSec.value = null
+}
+
+function isTextTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  if (el.isContentEditable) return true
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true
+  if (el.tagName === 'INPUT') {
+    const type = (el as HTMLInputElement).type
+    return !['range', 'checkbox', 'radio', 'button'].includes(type)
+  }
+  return false
+}
+
+async function saveTrackBookmarks(trackId: string, bookmarks: number[]) {
+  const id = selectedId.value
+  const pl = current.value
+  if (!id || !pl) return
+  const track = pl.tracks.find(t => t.id === trackId)
+  if (!track) return
+  const previous = track.bookmarks ? [...track.bookmarks] : []
+  track.bookmarks = bookmarks
+  try {
+    const updated = await api.playlistSetBookmarks(id, trackId, bookmarks)
+    if (selectedId.value !== id) return
+    const fresh = updated.tracks.find(t => t.id === trackId)
+    const cur = current.value?.tracks.find(t => t.id === trackId)
+    if (cur) cur.bookmarks = fresh?.bookmarks ?? bookmarks
+  } catch (e) {
+    track.bookmarks = previous
+    error.value = `Не удалось сохранить закладку: ${e}`
+  }
+}
+
+function onBookmarkKeydown(e: KeyboardEvent) {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+  const isH = e.code === 'KeyH' || e.key.toLowerCase() === 'h'
+  if (!isH) return
+  if (isTextTypingTarget(e.target)) return
+  const track = currentTrack.value
+  if (!track || seekHoverX.value == null || seekHoverSec.value == null) return
+  if (displayDuration.value <= 0) return
+  const idx = hoveredBookmarkIndex.value
+  let next: number[]
+  if (idx >= 0) {
+    const targetSec = currentBookmarks.value[idx]
+    next = (track.bookmarks ?? []).filter(b => Math.abs(b - targetSec) > 0.005)
+  } else {
+    const sec = Math.max(0, Math.min(displayDuration.value, seekHoverSec.value))
+    if ((track.bookmarks ?? []).some(b => Math.abs(b - sec) < 0.05)) return
+    next = [...(track.bookmarks ?? []), sec].sort((a, b) => a - b)
+  }
+  e.preventDefault()
+  void saveTrackBookmarks(track.id, next)
+}
+
+watch(
+  () => currentTrack.value?.id,
+  () => {
+    seekHoverX.value = null
+    seekHoverSec.value = null
+  }
+)
 
 /* --------------------------- Drag-and-drop ----------------------------- */
 function setDropIndicatorForInsertIndex(insertIndex: number | null) {
@@ -822,12 +929,14 @@ onMounted(async () => {
   ])
   unlisteners = offs
   window.addEventListener('media54:archive-progress', onArchiveProgressEvent)
+  window.addEventListener('keydown', onBookmarkKeydown)
   await setupOsDrop()
   await loadPlaylists()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('media54:archive-progress', onArchiveProgressEvent)
+  window.removeEventListener('keydown', onBookmarkKeydown)
   document.body.classList.remove('drop-active')
   unlistenOsDrop?.()
   unlistenOsDrop = null
@@ -1061,17 +1170,39 @@ onBeforeUnmount(() => {
 
             <div class="player-progress">
               <span class="player-time">{{ formatTime(displayPosition) }}</span>
-              <input
-                class="player-range"
-                type="range"
-                min="0"
-                :max="Math.max(displayDuration, 0.001)"
-                step="0.1"
-                :value="displayPosition"
-                :disabled="!playback.active"
-                @input="onSeekInput"
-                @change="onSeekChange"
-              />
+              <div
+                ref="seekWrap"
+                class="player-seek-wrap"
+                @pointermove="onSeekPointerMove"
+                @pointerleave="onSeekPointerLeave"
+              >
+                <input
+                  class="player-range"
+                  type="range"
+                  min="0"
+                  :max="Math.max(displayDuration, 0.001)"
+                  step="0.1"
+                  :value="displayPosition"
+                  :disabled="!playback.active"
+                  title="Наведите на точку и нажмите H, чтобы поставить или убрать закладку"
+                  @input="onSeekInput"
+                  @change="onSeekChange"
+                />
+                <div v-if="currentBookmarks.length" class="player-bookmarks" aria-hidden="true">
+                  <span
+                    v-for="(b, i) in currentBookmarks"
+                    :key="`${i}-${b}`"
+                    class="player-bookmark"
+                    :class="{ hovered: i === hoveredBookmarkIndex }"
+                    :style="{
+                      left: `${Math.min(
+                        100,
+                        Math.max(0, (b / Math.max(displayDuration, 0.001)) * 100)
+                      )}%`
+                    }"
+                  />
+                </div>
+              </div>
               <span class="player-time">{{ formatTime(displayDuration) }}</span>
             </div>
           </div>
@@ -1490,10 +1621,38 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
-.player-range {
+.player-seek-wrap {
+  position: relative;
   flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.player-range {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
   accent-color: var(--accent);
+}
+.player-bookmarks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.player-bookmark {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  border-radius: 2px;
+  background: rgba(255, 214, 138, 0.95);
+  box-shadow: 0 0 5px rgba(255, 214, 138, 0.45);
+}
+.player-bookmark.hovered {
+  width: 4px;
+  background: #ff6969;
+  box-shadow: 0 0 7px rgba(255, 105, 105, 0.85);
 }
 .pl-tracks {
   flex: 1;

@@ -675,6 +675,7 @@ pub fn import_archive_into_collection_impl(
                 thumb: None,
                 waveform: None,
                 pages: None,
+                bookmarks: track.bookmarks,
             });
         }
     } else {
@@ -909,6 +910,7 @@ pub fn import_archive_into_playlist_impl(
                 title: track.title,
                 path: dir.join(&target_rel).to_string_lossy().to_string(),
                 duration: track.duration,
+                bookmarks: track.bookmarks,
             });
         }
     } else {
@@ -941,6 +943,7 @@ pub fn import_archive_into_playlist_impl(
                     title: item.title,
                     path: abs.to_string_lossy().to_string(),
                     duration,
+                    bookmarks: item.bookmarks,
                 });
             } else {
                 let invalid = !is_safe_relative(&src.path)
@@ -961,6 +964,7 @@ pub fn import_archive_into_playlist_impl(
                     title: item.title,
                     path: dir.join(&target_rel).to_string_lossy().to_string(),
                     duration,
+                    bookmarks: item.bookmarks,
                 });
             }
         }

@@ -64,6 +64,7 @@ const emit = defineEmits<{
   (e: 'dragstart', event: DragEvent): void
   (e: 'dragend'): void
   (e: 'rename', title: string): void
+  (e: 'bookmarks', bookmarks: number[]): void
   (e: 'volume', value: number): void
   (e: 'delete'): void
   (e: 'contextmenu', event: MouseEvent): void
@@ -464,8 +465,10 @@ function onHeaderClick(e: MouseEvent) {
             :duration="duration"
             :position="position"
             :peaks="peaks"
+            :bookmarks="item.bookmarks"
             :preview-loader="item.type === 'video' && !missing ? loadSeekPreview : null"
             @seek="onSeek"
+            @update:bookmarks="value => emit('bookmarks', value)"
           />
         </div>
         <div class="controls-row">

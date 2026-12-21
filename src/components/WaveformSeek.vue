@@ -10,6 +10,7 @@ const props = defineProps<{
   duration: number
   position: number
   peaks?: number[]
+  bookmarks?: number[]
   disabled?: boolean
   /** Загрузчик кадра предпросмотра (для видео); при наведении показывает кадр на времени. */
   previewLoader?: ((sec: number) => Promise<string | null>) | null
@@ -17,10 +18,15 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'seek', sec: number): void
+  (e: 'update:bookmarks', bookmarks: number[]): void
 }>()
 
 const wrap = ref<HTMLDivElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
+const hoverX = ref<number | null>(null)
+const hoverSec = ref<number | null>(null)
+const hoverWidth = ref(0)
+const BOOKMARK_HIT_PX = 7
 let ro: ResizeObserver | null = null
 let dragging = false
 let pendingSeek: number | null = null
@@ -76,6 +82,28 @@ const ratio = computed(() => {
   if (!safeDuration.value) return 0
   return Math.max(0, Math.min(1, props.position / safeDuration.value))
 })
+const bookmarkList = computed(() =>
+  (props.bookmarks ?? []).filter(
+    b =>
+      Number.isFinite(b) &&
+      b >= 0 &&
+      (!safeDuration.value || b <= safeDuration.value + 0.001)
+  )
+)
+const hoveredBookmark = computed(() => {
+  if (hoverX.value == null || !hoverWidth.value || !safeDuration.value) return -1
+  let best = -1
+  let bestDist = BOOKMARK_HIT_PX
+  for (let i = 0; i < bookmarkList.value.length; i++) {
+    const bx = (bookmarkList.value[i] / safeDuration.value) * hoverWidth.value
+    const dist = Math.abs(bx - hoverX.value)
+    if (dist <= bestDist) {
+      best = i
+      bestDist = dist
+    }
+  }
+  return best
+})
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) sec = 0
@@ -126,6 +154,20 @@ function draw() {
     ctx.fillRect(0, mid - 1, playedW, 2)
   }
   // playhead
+  // bookmarks: вертикальные полосы на слайдере
+  if (safeDuration.value > 0) {
+    const activeIdx = hoveredBookmark.value
+    for (let i = 0; i < bookmarkList.value.length; i++) {
+      const bx = Math.max(
+        0,
+        Math.min(w - 2, (bookmarkList.value[i] / safeDuration.value) * w)
+      )
+      const active = i === activeIdx
+      ctx.fillStyle = active ? 'rgba(255, 105, 105, 0.98)' : 'rgba(255, 214, 138, 0.95)'
+      const lineW = active ? 4 : 2
+      ctx.fillRect(Math.max(0, Math.min(w - lineW, bx - lineW / 2)), 1, lineW, h - 2)
+    }
+  }
   ctx.fillStyle = '#ffffff'
   ctx.fillRect(Math.max(0, Math.min(w - 2, playedW)), 0, 2, h)
 }
@@ -170,6 +212,11 @@ function resetHoverPreview() {
   pendingPreview = null
 }
 
+function clearHoverPointer() {
+  hoverX.value = null
+  hoverSec.value = null
+}
+
 async function loadPreview(sec: number, bucket: number) {
   const loader = props.previewLoader
   if (!loader) return
@@ -209,8 +256,9 @@ function scheduleHoverPreview(sec: number, bucket: number) {
 }
 
 function updateHover(e: PointerEvent) {
-  if (!props.previewLoader || props.disabled || !safeDuration.value) {
+  if (props.disabled || !safeDuration.value) {
     if (hover.value.visible) resetHoverPreview()
+    clearHoverPointer()
     return
   }
   const host = wrap.value
@@ -219,6 +267,13 @@ function updateHover(e: PointerEvent) {
   if (rect.width <= 0) return
   const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left))
   const sec = (x / rect.width) * safeDuration.value
+  hoverWidth.value = rect.width
+  hoverX.value = x
+  hoverSec.value = sec
+  if (!props.previewLoader) {
+    if (hover.value.visible) resetHoverPreview()
+    return
+  }
   const bucket = Math.floor(sec)
   const below = rect.top < 160
   const left = Math.max(92, Math.min(window.innerWidth - 92, e.clientX))
@@ -260,8 +315,44 @@ function onPointerUp(e: PointerEvent) {
   }
 }
 function onPointerLeave() {
-  if (!dragging) resetHoverPreview()
+  if (!dragging) {
+    resetHoverPreview()
+    clearHoverPointer()
+  }
 }
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  if (!el) return false
+  if (el.isContentEditable) return true
+  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true
+  if (el.tagName === 'INPUT') {
+    const type = (el as HTMLInputElement).type
+    return !['range', 'checkbox', 'radio', 'button'].includes(type)
+  }
+  return false
+}
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return
+  const isH = e.code === 'KeyH' || e.key.toLowerCase() === 'h'
+  if (!isH) return
+  if (isTypingTarget(e.target)) return
+  if (props.disabled || !safeDuration.value || hoverSec.value == null) return
+  const current = [...bookmarkList.value]
+  const idx = hoveredBookmark.value
+  let next: number[]
+  if (idx >= 0) {
+    next = current.filter((_, i) => i !== idx)
+  } else {
+    const sec = Math.max(0, Math.min(safeDuration.value, hoverSec.value))
+    if (current.some(b => Math.abs(b - sec) < 0.05)) return
+    next = [...current, sec].sort((a, b) => a - b)
+  }
+  e.preventDefault()
+  emit('update:bookmarks', next)
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (props.disabled || !safeDuration.value) return
   const step = e.shiftKey ? 10 : 5
@@ -283,16 +374,21 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(() => {
   ro = new ResizeObserver(() => draw())
   if (wrap.value) ro.observe(wrap.value)
+  window.addEventListener('keydown', onGlobalKeydown)
   draw()
 })
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
   ro?.disconnect()
   if (raf) cancelAnimationFrame(raf)
   resetHoverPreview()
 })
-watch([() => props.position, () => props.peaks, () => props.duration], () => draw(), {
-  deep: false
-})
+watch(
+  [() => props.position, () => props.peaks, () => props.duration, () => props.bookmarks],
+  () => draw(),
+  { deep: false }
+)
+watch(hoveredBookmark, () => draw())
 watch(
   () => props.peaks,
   () => draw(),
@@ -305,7 +401,8 @@ watch(
     <div
       ref="wrap"
       class="waveform-seek"
-      :class="{ disabled: disabled || !duration }"
+      :class="{ disabled: disabled || !duration, 'bookmark-hover': hoveredBookmark >= 0 }"
+      title="Наведите на точку и нажмите H, чтобы поставить или убрать закладку"
       role="slider"
       tabindex="0"
       :aria-valuemin="0"
@@ -367,6 +464,9 @@ watch(
 .waveform-seek.disabled {
   opacity: 0.45;
   cursor: default;
+}
+.waveform-seek.bookmark-hover {
+  cursor: pointer;
 }
 canvas {
   width: 100%;
