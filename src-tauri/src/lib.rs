@@ -881,6 +881,101 @@ async fn video_preview_frame(
     .map_err(|e| e.to_string())?
 }
 
+/// Служебный владелец mpv-плеера для звука диалога предпросмотра видео.
+/// Отдельный от настоящего плеера трека, чтобы позиция предпросмотра была
+/// независимой и не синхронизировалась с воспроизведением на проекторе.
+const VIDEO_PREVIEW_OWNER: &str = "__video_preview__";
+
+/// Запускает (или перезапускает) отдельный аудиопоток предпросмотра видео.
+/// Видеоряд в диалоге показывает ffmpeg-кадры, поэтому mpv запускается без
+/// видео (`is_video = false`); звук по умолчанию выключен на стороне UI.
+#[tauri::command]
+async fn video_preview_audio_start(
+    app: AppHandle,
+    collection_id: String,
+    item_id: String,
+    sec: f64,
+    playing: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let collection = store::ensure_loaded(&state, &collection_id)?;
+        let item = collection
+            .item(&item_id)
+            .cloned()
+            .ok_or_else(|| "Трек не найден".to_string())?;
+        if item.kind != "video" {
+            return Err("Предпросмотр доступен только для видео".into());
+        }
+        let dir = store::collection_dir(&state.data_dir, &collection_id);
+        let src = item
+            .source
+            .as_ref()
+            .ok_or_else(|| "У трека нет файла".to_string())?;
+        let media_path = store::resolve_item_path(&dir, src);
+        if !media_path.is_file() {
+            return Err(format!("Файл не найден: {}", media_path.display()));
+        }
+        store::allow_file(&app, &media_path);
+        mpv::stop_collection_players(&state, VIDEO_PREVIEW_OWNER);
+        let duration = item.media.as_ref().map(|m| m.duration).unwrap_or(0.0);
+        mpv::spawn_player(
+            &app,
+            &state,
+            VIDEO_PREVIEW_OWNER.to_string(),
+            item_id,
+            false,
+            false,
+            media_path.to_string_lossy().to_string(),
+            sec.max(0.0),
+            playing,
+            1.0,
+            duration,
+        )?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn video_preview_audio_set_paused(
+    state: State<AppState>,
+    item_id: String,
+    paused: bool,
+) -> Result<(), String> {
+    if let Some(rt) = get_runtime(&state, VIDEO_PREVIEW_OWNER, &item_id) {
+        rt.set_paused(paused)?;
+        *rt.paused.lock().unwrap() = paused;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn video_preview_audio_seek(
+    state: State<AppState>,
+    item_id: String,
+    sec: f64,
+) -> Result<(), String> {
+    if let Some(rt) = get_runtime(&state, VIDEO_PREVIEW_OWNER, &item_id) {
+        let sec = sec.max(0.0);
+        rt.seek(sec)?;
+        *rt.position.lock().unwrap() = sec;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn video_preview_audio_stop(
+    app: AppHandle,
+    state: State<AppState>,
+    item_id: String,
+) -> Result<(), String> {
+    mpv::stop_player(&state, VIDEO_PREVIEW_OWNER, &item_id);
+    mpv::emit_player_state(&app, &state, VIDEO_PREVIEW_OWNER, &item_id);
+    Ok(())
+}
+
 #[tauri::command]
 async fn ensure_pdf_page(
     app: AppHandle,
@@ -2095,6 +2190,10 @@ pub fn run() {
             ensure_waveform,
             ensure_pdf_page,
             video_preview_frame,
+            video_preview_audio_start,
+            video_preview_audio_set_paused,
+            video_preview_audio_seek,
+            video_preview_audio_stop,
             collection_export_archive,
             collection_import_archive,
             collection_import_archive_into,

@@ -21,6 +21,7 @@ import Icon from './Icon.vue'
 import WaveformSeek from './WaveformSeek.vue'
 import VolumeSlider from './VolumeSlider.vue'
 import PdfPageThumb from './PdfPageThumb.vue'
+import VideoPreviewDialog from './VideoPreviewDialog.vue'
 
 import audioIcon from '../assets/audio.svg'
 import videoIcon from '../assets/video.svg'
@@ -333,6 +334,7 @@ const pagesOpen = ref(false)
 function openPages() {
   pagesOpen.value = true
 }
+const previewOpen = ref(false)
 function choosePage(p: number) {
   pagesOpen.value = false
   void setPage(p)
@@ -509,6 +511,16 @@ function onHeaderClick(e: MouseEvent) {
             <Icon :src="pauseBlockIcon" />
           </button>
           <button
+            v-if="item.type === 'video'"
+            class="btn small ghost icon"
+            :disabled="missing"
+            data-tip="Предпросмотр видео"
+            aria-label="Предпросмотр видео"
+            @click="previewOpen = true"
+          >
+            <Icon :src="videoIcon" />
+          </button>
+          <button
             v-if="item.type === 'video' && playerActive && !active"
             class="btn small ghost icon"
             data-tip="На проектор (звук остальных треков продолжится)"
@@ -641,6 +653,20 @@ function onHeaderClick(e: MouseEvent) {
         <p class="muted">Этот тип файла пока не поддерживается для воспроизведения.</p>
       </template>
     </div>
+
+    <VideoPreviewDialog
+      v-if="previewOpen && item.type === 'video'"
+      :collection-id="collectionId"
+      :item-id="item.id"
+      :title="item.title"
+      :duration="duration"
+      :initial-position="position"
+      :bookmarks="item.bookmarks"
+      :peaks="peaks"
+      :poster="thumbUrl"
+      @close="previewOpen = false"
+      @bookmarks="value => emit('bookmarks', value)"
+    />
   </article>
 </template>
 

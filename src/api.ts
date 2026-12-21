@@ -70,6 +70,19 @@ export const api = {
       width: options?.width,
       live: options?.live
     }),
+  videoPreviewAudioStart: (
+    collectionId: string,
+    itemId: string,
+    sec: number,
+    playing: boolean
+  ) =>
+    invoke<void>('video_preview_audio_start', { collectionId, itemId, sec, playing }),
+  videoPreviewAudioSetPaused: (itemId: string, paused: boolean) =>
+    invoke<void>('video_preview_audio_set_paused', { itemId, paused }),
+  videoPreviewAudioSeek: (itemId: string, sec: number) =>
+    invoke<void>('video_preview_audio_seek', { itemId, sec }),
+  videoPreviewAudioStop: (itemId: string) =>
+    invoke<void>('video_preview_audio_stop', { itemId }),
   exportArchive: (
     collectionId: string,
     dest: string,
