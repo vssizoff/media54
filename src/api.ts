@@ -70,10 +70,22 @@ export const api = {
       width: options?.width,
       live: options?.live
     }),
-  exportArchive: (collectionId: string, dest: string, includeReferenced: boolean) =>
-    invoke<string>('collection_export_archive', { collectionId, dest, includeReferenced }),
+  exportArchive: (
+    collectionId: string,
+    dest: string,
+    includeReferenced: boolean,
+    itemIds?: string[]
+  ) =>
+    invoke<string>('collection_export_archive', {
+      collectionId,
+      dest,
+      includeReferenced,
+      itemIds
+    }),
   importArchive: (zipPath: string) =>
     invoke<LoadResult>('collection_import_archive', { zipPath }),
+  importArchiveIntoCollection: (collectionId: string, zipPath: string) =>
+    invoke<number>('collection_import_archive_into', { collectionId, zipPath }),
 
   listMonitors: () => invoke<MonitorInfo[]>('list_monitors'),
   stageGet: (collectionId?: string) =>
@@ -181,10 +193,12 @@ export const api = {
     invoke<void>('playlist_fade_out_pause', { playlistId }),
   playlistSeek: (playlistId: string, sec: number) =>
     invoke<void>('playlist_seek', { playlistId, sec }),
-  playlistExportArchive: (playlistId: string, dest: string) =>
-    invoke<string>('playlist_export_archive', { playlistId, dest }),
+  playlistExportArchive: (playlistId: string, dest: string, trackIds?: string[]) =>
+    invoke<string>('playlist_export_archive', { playlistId, dest, trackIds }),
   playlistImportArchive: (zipPath: string) =>
     invoke<Playlist>('playlist_import_archive', { zipPath }),
+  playlistImportArchiveInto: (playlistId: string, zipPath: string, insertIndex?: number) =>
+    invoke<Playlist>('playlist_import_archive_into', { playlistId, zipPath, insertIndex }),
 
   openWorkspaceWindow: (collectionId: string) =>
     invoke<void>('open_workspace_window', { collectionId }),

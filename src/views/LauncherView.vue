@@ -13,6 +13,8 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+import type { UnlistenFn } from '@tauri-apps/api/event'
 import { api, assetUrl } from '../api'
 import { showToast } from '../toast'
 import type { ArchiveProgress, CollectionSummary } from '../types'
@@ -48,6 +50,18 @@ const exportTarget = ref<CollectionSummary | null>(null)
 const includeReferenced = ref(false)
 /** Контекстное меню карточки коллекции (ПКМ). */
 const cardMenu = ref<{ x: number; y: number; col: CollectionSummary } | null>(null)
+/** Идёт перетаскивание архивов коллекций из ОС над списком. */
+const osDragOver = ref(false)
+let osDraggedArchives: string[] = []
+let unlistenOsDrop: UnlistenFn | null = null
+
+function isCollectionArchivePath(path: string): boolean {
+  return path.toLowerCase().endsWith('.m54.zip')
+}
+
+function isPlaylistArchivePath(path: string): boolean {
+  return path.toLowerCase().endsWith('.m54a.zip')
+}
 
 const filtered = computed(() => {
   const q = search.value.trim().toLowerCase()
@@ -143,12 +157,73 @@ function onArchiveProgressEvent(e: Event) {
   archiveProgress.value = { phase: detail.phase, done: detail.done, total: detail.total }
 }
 
+function resetOsDropState() {
+  osDragOver.value = false
+  osDraggedArchives = []
+}
+
+async function setupOsDrop() {
+  try {
+    unlistenOsDrop = await getCurrentWebview().onDragDropEvent(event => {
+      const payload = event.payload
+      if (payload.type === 'enter') {
+        const paths = (payload.paths || []).filter(Boolean)
+        osDraggedArchives = paths.filter(isCollectionArchivePath)
+        if (osDraggedArchives.length) osDragOver.value = true
+      } else if (payload.type === 'over') {
+        osDragOver.value = osDraggedArchives.length > 0
+      } else if (payload.type === 'leave') {
+        resetOsDropState()
+      } else if (payload.type === 'drop') {
+        resetOsDropState()
+        const paths = (payload.paths || []).filter(Boolean)
+        const collectionArchives = paths.filter(isCollectionArchivePath)
+        if (collectionArchives.length) {
+          void importDroppedArchives(collectionArchives)
+          return
+        }
+        if (paths.some(isPlaylistArchivePath)) {
+          error.value = 'Архив плейлиста (.m54a.zip) импортируйте в разделе «Плейлисты»'
+        }
+      }
+    })
+  } catch (e) {
+    console.warn('[dnd] onDragDropEvent unavailable:', e)
+  }
+}
+
+/** Импортирует перетащенные в список архивы как новые коллекции. */
+async function importDroppedArchives(archives: string[]) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  archiveProgress.value = { phase: 'import', done: 0, total: 0 }
+  try {
+    let imported = 0
+    for (const archivePath of archives) {
+      await api.importArchive(archivePath)
+      imported += 1
+    }
+    await load()
+    showToast(`Импортировано коллекций: ${imported}`)
+  } catch (e) {
+    error.value = `Ошибка импорта архива: ${e}`
+  } finally {
+    busy.value = false
+    archiveProgress.value = null
+  }
+}
+
 onMounted(() => {
   void load()
+  void setupOsDrop()
   window.addEventListener('media54:collections-changed', onCollectionsChanged)
   window.addEventListener('media54:archive-progress', onArchiveProgressEvent)
 })
 onBeforeUnmount(() => {
+  unlistenOsDrop?.()
+  unlistenOsDrop = null
+  resetOsDropState()
   window.removeEventListener('media54:collections-changed', onCollectionsChanged)
   window.removeEventListener('media54:archive-progress', onArchiveProgressEvent)
 })
@@ -284,7 +359,7 @@ async function importArchive() {
       </button>
     </div>
 
-    <main class="launcher-body">
+    <main class="launcher-body" :class="{ 'os-drop': osDragOver }">
       <div v-if="loading" class="empty muted">Загрузка…</div>
       <div v-else-if="!filtered.length" class="empty">
         <p class="empty-title">{{ collections.length ? 'Ничего не найдено' : 'Коллекций пока нет' }}</p>
@@ -497,6 +572,13 @@ async function importArchive() {
   flex: 1;
   overflow: auto;
   padding: 24px 28px 32px;
+  border-radius: 12px;
+  transition: outline-color 0.15s, background 0.15s;
+}
+.launcher-body.os-drop {
+  outline: 2px dashed var(--accent);
+  outline-offset: -10px;
+  background: rgba(111, 227, 161, 0.04);
 }
 .empty {
   height: 100%;
@@ -540,6 +622,7 @@ async function importArchive() {
   transform: translateY(-2px);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
 }
+
 .card-cover {
   aspect-ratio: 16 / 9;
   background: linear-gradient(140deg, #14211a, #0b120e);

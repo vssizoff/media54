@@ -1,6 +1,6 @@
 {
   "name": "media54",
-  "version": "3.0.0-2",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "description": "Media54 — media presenter for projector (Tauri 2 + mpv + Vue 3)",

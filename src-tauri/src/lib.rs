@@ -909,11 +909,19 @@ async fn collection_export_archive(
     collection_id: String,
     dest: String,
     include_referenced: bool,
+    item_ids: Option<Vec<String>>,
 ) -> Result<String, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
-        archive::export_archive_impl(&app2, &state, &collection_id, &dest, include_referenced)
+        archive::export_archive_impl(
+            &app2,
+            &state,
+            &collection_id,
+            &dest,
+            include_referenced,
+            item_ids,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -935,11 +943,53 @@ async fn playlist_export_archive(
     app: AppHandle,
     playlist_id: String,
     dest: String,
+    track_ids: Option<Vec<String>>,
 ) -> Result<String, String> {
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app2.state::<AppState>();
-        archive::export_playlist_archive_impl(&app2, &state, &playlist_id, &dest)
+        archive::export_playlist_archive_impl(&app2, &state, &playlist_id, &dest, track_ids)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Добавляет содержимое архива (`.m54.zip` / `.m54a.zip`) в существующую
+/// коллекцию. Возвращает число добавленных треков.
+#[tauri::command]
+async fn collection_import_archive_into(
+    app: AppHandle,
+    collection_id: String,
+    zip_path: String,
+) -> Result<usize, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        archive::import_archive_into_collection_impl(&app2, &state, &collection_id, &zip_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Добавляет содержимое архива (`.m54a.zip` / `.m54.zip`) в существующий
+/// плейлист. Возвращает обновлённый плейлист.
+#[tauri::command]
+async fn playlist_import_archive_into(
+    app: AppHandle,
+    playlist_id: String,
+    zip_path: String,
+    insert_index: Option<usize>,
+) -> Result<Playlist, String> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        archive::import_archive_into_playlist_impl(
+            &app2,
+            &state,
+            &playlist_id,
+            &zip_path,
+            insert_index,
+        )
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2047,6 +2097,7 @@ pub fn run() {
             video_preview_frame,
             collection_export_archive,
             collection_import_archive,
+            collection_import_archive_into,
             list_monitors,
             stage_get,
             player_get_state,
@@ -2082,6 +2133,7 @@ pub fn run() {
             playlist::playlist_delete,
             playlist_export_archive,
             playlist_import_archive,
+            playlist_import_archive_into,
             playlist::playlist_add_tracks,
             playlist::playlist_remove_track,
             playlist::playlist_reorder,

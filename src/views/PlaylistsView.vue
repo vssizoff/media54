@@ -45,12 +45,33 @@ const draggingTrackId = ref<string | null>(null)
 const dropTarget = ref<{ index: number; pos: 'before' | 'after' } | null>(null)
 const osDragOver = ref(false)
 const osDropPlaylistId = ref<string | null>(null)
+const osDropSidebar = ref(false)
+const playlistSidebar = ref<HTMLElement | null>(null)
+/** Архивные файлы, перетаскиваемые из ОС (для подсветки зоны создания). */
+let osDraggedArchives: string[] = []
 let unlistenOsDrop: UnlistenFn | null = null
 
 const titleModal = ref<{ mode: 'create' | 'rename'; id?: string; value: string } | null>(null)
 const deleteTarget = ref<PlaylistSummary | null>(null)
 /** Контекстное меню карточки плейлиста (ПКМ). */
 const playlistMenu = ref<{ x: number; y: number; pl: PlaylistSummary } | null>(null)
+/** Выбранные треки текущего плейлиста для частичного экспорта. */
+const selectedTrackIds = ref<Set<string>>(new Set())
+
+function isArchivePath(path: string): boolean {
+  const lower = path.toLowerCase()
+  return lower.endsWith('.m54.zip') || lower.endsWith('.m54a.zip')
+}
+
+function splitIncomingPaths(paths: string[]): { archives: string[]; files: string[] } {
+  const archives: string[] = []
+  const files: string[] = []
+  for (const path of paths) {
+    if (isArchivePath(path)) archives.push(path)
+    else files.push(path)
+  }
+  return { archives, files }
+}
 
 let unlisteners: Array<() => void> = []
 
@@ -233,7 +254,21 @@ function resetOsDropState() {
   document.body.classList.remove('drop-active')
   osDragOver.value = false
   osDropPlaylistId.value = null
+  osDropSidebar.value = false
   dropTarget.value = null
+  osDraggedArchives = []
+}
+
+function isPointInSidebar(clientX: number, clientY: number): boolean {
+  const sidebar = playlistSidebar.value
+  if (!sidebar) return false
+  const rect = sidebar.getBoundingClientRect()
+  return (
+    clientX >= rect.left &&
+    clientX <= rect.right &&
+    clientY >= rect.top &&
+    clientY <= rect.bottom
+  )
 }
 
 async function setupOsDrop() {
@@ -244,37 +279,86 @@ async function setupOsDrop() {
       const point = 'position' in payload ? payload.position : null
       const x = point ? point.x / dpr : 0
       const y = point ? point.y / dpr : 0
+      if (payload.type === 'enter') {
+        const paths = (payload.paths || []).filter(Boolean)
+        osDraggedArchives = paths.filter(isArchivePath)
+      }
       if (payload.type === 'enter' || payload.type === 'over') {
         document.body.classList.add('drop-active')
-        const cardId = playlistCardAtPoint(x, y)
-        if (cardId) {
-          osDropPlaylistId.value = cardId
+        const inSidebar = isPointInSidebar(x, y)
+        const draggingArchives = osDraggedArchives.length > 0
+        if (inSidebar && draggingArchives) {
+          // Архив над списком плейлистов — создадим новый плейлист.
+          osDropSidebar.value = true
+          osDropPlaylistId.value = null
           osDragOver.value = false
           dropTarget.value = null
         } else {
-          osDropPlaylistId.value = null
-          const idx = insertIndexAtPoint(x, y)
-          osDragOver.value = idx != null
-          setDropIndicatorForInsertIndex(idx)
+          osDropSidebar.value = false
+          const cardId = playlistCardAtPoint(x, y)
+          if (cardId) {
+            osDropPlaylistId.value = cardId
+            osDragOver.value = false
+            dropTarget.value = null
+          } else {
+            osDropPlaylistId.value = null
+            const idx = insertIndexAtPoint(x, y)
+            osDragOver.value = idx != null
+            setDropIndicatorForInsertIndex(idx)
+          }
         }
       } else if (payload.type === 'leave') {
         resetOsDropState()
       } else if (payload.type === 'drop') {
+        const inSidebar = isPointInSidebar(x, y)
         const cardId = playlistCardAtPoint(x, y)
         const targetId = cardId || selectedId.value
         const insertIndex = cardId ? null : insertIndexAtPoint(x, y)
-        resetOsDropState()
         const paths = (payload.paths || []).filter(Boolean)
+        const { archives, files } = splitIncomingPaths(paths)
+        resetOsDropState()
         if (!paths.length) return
+        if (inSidebar && archives.length) {
+          void importDroppedPlaylists(archives)
+          return
+        }
         if (!targetId) {
+          if (archives.length) {
+            void importDroppedPlaylists(archives)
+            return
+          }
           error.value = 'Сначала создайте или выберите плейлист'
           return
         }
-        void addTracksToPlaylist(targetId, paths, insertIndex, !!cardId)
+        void addTracksToPlaylist(targetId, archives.length ? paths : files, insertIndex, !!cardId)
       }
     })
   } catch (e) {
     console.warn('[dnd] onDragDropEvent unavailable:', e)
+  }
+}
+
+/** Импортирует перетащенные в список архивы как новые плейлисты. */
+async function importDroppedPlaylists(archives: string[]) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  archiveProgress.value = { phase: 'import', done: 0, total: 0 }
+  try {
+    let last: Playlist | null = null
+    let imported = 0
+    for (const archivePath of archives) {
+      last = await api.playlistImportArchive(archivePath)
+      imported += 1
+    }
+    await loadPlaylists()
+    if (last) await selectPlaylist(last.id)
+    showToast(`Импортировано плейлистов: ${imported}`)
+  } catch (e) {
+    error.value = `Ошибка импорта: ${e}`
+  } finally {
+    busy.value = false
+    archiveProgress.value = null
   }
 }
 
@@ -297,6 +381,7 @@ async function loadPlaylists() {
 }
 
 async function selectPlaylist(id: string) {
+  if (selectedId.value !== id) selectedTrackIds.value = new Set()
   selectedId.value = id
   error.value = ''
   seekDraft.value = null
@@ -304,10 +389,18 @@ async function selectPlaylist(id: string) {
     const [pl, ps] = await Promise.all([api.playlistLoad(id), api.playlistGetState(id)])
     if (selectedId.value !== id) return
     current.value = pl
+    pruneTrackSelection(pl)
     playback.value = ps || emptyPlayback(id)
   } catch (e) {
     error.value = `Не удалось открыть плейлист: ${e}`
   }
+}
+
+function pruneTrackSelection(pl: Playlist) {
+  if (!selectedTrackIds.value.size) return
+  const existing = new Set(pl.tracks.map(t => t.id))
+  const next = new Set([...selectedTrackIds.value].filter(id => existing.has(id)))
+  selectedTrackIds.value = next
 }
 
 async function reloadCurrent() {
@@ -315,7 +408,10 @@ async function reloadCurrent() {
   if (!id) return
   try {
     const pl = await api.playlistLoad(id)
-    if (selectedId.value === id) current.value = pl
+    if (selectedId.value === id) {
+      current.value = pl
+      pruneTrackSelection(pl)
+    }
   } catch {
     /* плейлист мог быть удалён */
   }
@@ -363,19 +459,28 @@ function onArchiveProgressEvent(e: Event) {
   archiveProgress.value = { phase: detail.phase, done: detail.done, total: detail.total }
 }
 
-async function exportPlaylist(target: { id: string; title: string }) {
+async function exportPlaylist(target: { id: string; title: string }, trackIds?: string[]) {
   error.value = ''
   try {
+    const selected = trackIds?.length ? [...new Set(trackIds)] : undefined
+    const currentTracks = current.value?.id === target.id ? current.value.tracks.length : null
+    const partial =
+      !!selected && (currentTracks == null || selected.length < currentTracks)
+    const suffix = partial ? ` — выбранные (${selected!.length})` : ''
     const dest = await saveDialog({
-      title: 'Экспорт плейлиста в архив',
-      defaultPath: `${target.title.replace(/[\\/:*?"<>|]+/g, '_')}.m54a.zip`,
+      title: partial ? 'Экспорт выбранных треков в архив' : 'Экспорт плейлиста в архив',
+      defaultPath: `${target.title.replace(/[\\/:*?"<>|]+/g, '_')}${suffix}.m54a.zip`,
       filters: [{ name: 'Архив плейлиста Media54', extensions: ['m54a.zip', 'zip'] }]
     })
     if (!dest) return
     busy.value = true
     archiveProgress.value = { phase: 'export', done: 0, total: 0 }
-    await api.playlistExportArchive(target.id, dest)
-    showToast(`Плейлист «${target.title}» успешно экспортирован`)
+    await api.playlistExportArchive(target.id, dest, partial ? selected : undefined)
+    showToast(
+      partial
+        ? `Экспортировано треков: ${selected!.length}`
+        : `Плейлист «${target.title}» успешно экспортирован`
+    )
   } catch (e) {
     error.value = `Ошибка экспорта: ${e}`
   } finally {
@@ -484,17 +589,43 @@ async function addTracksToPlaylist(
   busy.value = true
   error.value = ''
   try {
-    const pl = await api.playlistAddTracks(id, paths, insertIndex ?? undefined)
+    const { archives, files } = splitIncomingPaths(paths)
+    let idx = insertIndex ?? undefined
+    let pl: Playlist | null = null
+    let addedFromArchives = 0
+    for (const archivePath of archives) {
+      const before = current.value?.id === id ? current.value.tracks.length : null
+      const updated = await api.playlistImportArchiveInto(id, archivePath, idx)
+      if (idx != null && before != null) idx += Math.max(0, updated.tracks.length - before)
+      pl = updated
+      addedFromArchives += 1
+    }
+    if (files.length) {
+      pl = await api.playlistAddTracks(id, files, idx)
+    }
+    if (!pl) return
     if (selectTarget && selectedId.value !== id) {
       await loadPlaylists()
       await selectPlaylist(id)
     } else {
-      if (selectedId.value === id) current.value = pl
+      if (selectedId.value === id) {
+        current.value = pl
+        pruneTrackSelection(pl)
+      }
       await syncPlayback()
       await loadPlaylists()
     }
+    if (addedFromArchives) {
+      showToast(`Архивов добавлено в плейлист: ${addedFromArchives}`)
+    }
   } catch (e) {
     error.value = `Не удалось добавить аудио: ${e}`
+    try {
+      await loadPlaylists()
+      await reloadCurrent()
+    } catch {
+      /* ignore */
+    }
   } finally {
     busy.value = false
   }
@@ -506,12 +637,12 @@ async function addTracks() {
   error.value = ''
   try {
     const picked = await openDialog({
-      title: 'Добавить аудио в плейлист',
+      title: 'Добавить аудио или архив .m54a.zip в плейлист',
       multiple: true,
       filters: [
         {
-          name: 'Аудио',
-          extensions: ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma']
+          name: 'Аудио и архивы Media54',
+          extensions: ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac', 'opus', 'wma', 'zip']
         }
       ]
     })
@@ -524,13 +655,38 @@ async function addTracks() {
   }
 }
 
+/* ----------------------- Выделение и частичный экспорт ----------------- */
+function toggleTrackSelection(trackId: string) {
+  const next = new Set(selectedTrackIds.value)
+  if (next.has(trackId)) next.delete(trackId)
+  else next.add(trackId)
+  selectedTrackIds.value = next
+}
+
+function toggleSelectAllTracks() {
+  const tracks = current.value?.tracks ?? []
+  if (!tracks.length) return
+  if (selectedTrackIds.value.size === tracks.length) {
+    selectedTrackIds.value = new Set()
+  } else {
+    selectedTrackIds.value = new Set(tracks.map(t => t.id))
+  }
+}
+
+function clearTrackSelection() {
+  selectedTrackIds.value = new Set()
+}
+
 async function removeTrack(track: PlaylistTrack) {
   const id = selectedId.value
   if (!id) return
   error.value = ''
   try {
     const pl = await api.playlistRemoveTrack(id, track.id)
-    if (selectedId.value === id) current.value = pl
+    if (selectedId.value === id) {
+      current.value = pl
+      pruneTrackSelection(pl)
+    }
     await syncPlayback()
     await loadPlaylists()
   } catch (e) {
@@ -726,7 +882,11 @@ onBeforeUnmount(() => {
     </div>
 
     <main class="pl-body">
-      <aside class="pl-sidebar">
+      <aside
+        ref="playlistSidebar"
+        class="pl-sidebar"
+        :class="{ 'archive-drop': osDropSidebar }"
+      >
         <div v-if="loading" class="pl-empty muted">Загрузка…</div>
         <div v-else-if="!filtered.length" class="pl-empty muted">
           {{ playlists.length ? 'Ничего не найдено' : 'Плейлистов пока нет' }}
@@ -771,8 +931,31 @@ onBeforeUnmount(() => {
             </div>
             <div class="pl-detail-actions">
               <button class="btn small" :disabled="busy" @click="addTracks">
-                + Добавить аудио
+                + Добавить аудио или архив
               </button>
+              <template v-if="current.tracks.length">
+                <button
+                  v-if="selectedTrackIds.size"
+                  class="btn small"
+                  :disabled="busy"
+                  @click="exportPlaylist(current, [...selectedTrackIds])"
+                >
+                  <Icon class="btn-icon" :src="exportIcon" /> Экспорт выбранных ({{
+                    selectedTrackIds.size
+                  }})
+                </button>
+                <button
+                  class="btn small ghost"
+                  :disabled="busy"
+                  @click="toggleSelectAllTracks"
+                >
+                  {{
+                    selectedTrackIds.size === current.tracks.length
+                      ? 'Снять выделение'
+                      : 'Выбрать все'
+                  }}
+                </button>
+              </template>
               <button
                 class="btn small ghost icon"
                 data-tip="Переименовать"
@@ -783,7 +966,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 class="btn small ghost icon"
-                data-tip="Экспорт архива"
+                data-tip="Экспорт всего плейлиста в архив"
                 aria-label="Экспорт архива"
                 :disabled="busy"
                 @click="exportPlaylist(current)"
@@ -904,7 +1087,7 @@ onBeforeUnmount(() => {
             <div v-if="!current.tracks.length" class="pl-empty muted">
               <p>В плейлисте пока нет аудиотреков.</p>
               <button class="btn primary" :disabled="busy" @click="addTracks">
-                + Добавить аудио
+                + Добавить аудио или архив
               </button>
             </div>
             <div v-else class="pl-track-list">
@@ -916,6 +1099,7 @@ onBeforeUnmount(() => {
                   active: playback.trackId === track.id,
                   playing: playback.trackId === track.id && playback.playing,
                   dragging: draggingTrackId === track.id,
+                  selected: selectedTrackIds.has(track.id),
                   'drop-before':
                     dropTarget && dropTarget.index === index && dropTarget.pos === 'before',
                   'drop-after':
@@ -924,6 +1108,14 @@ onBeforeUnmount(() => {
                 :title="track.path"
                 @click="playTrack(track)"
               >
+                <input
+                  class="pl-track-check"
+                  type="checkbox"
+                  :checked="selectedTrackIds.has(track.id)"
+                  :aria-label="`Выбрать трек «${track.title}»`"
+                  @click.stop
+                  @change="toggleTrackSelection(track.id)"
+                />
                 <Icon
                   class="pl-drag-handle no-select"
                   :src="dragIcon"
@@ -1131,6 +1323,13 @@ onBeforeUnmount(() => {
   border-right: 1px solid var(--border);
   overflow: auto;
   padding: 16px;
+  transition: outline-color 0.15s, background 0.15s;
+  outline: 2px dashed transparent;
+  outline-offset: -6px;
+}
+.pl-sidebar.archive-drop {
+  outline-color: var(--accent);
+  background: rgba(111, 227, 161, 0.06);
 }
 .pl-list {
   display: flex;
@@ -1345,6 +1544,18 @@ onBeforeUnmount(() => {
 }
 .pl-track.dragging {
   opacity: 0.45;
+}
+.pl-track-check {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.pl-track.selected {
+  border-color: rgba(111, 227, 161, 0.45);
+  background: rgba(111, 227, 161, 0.07);
 }
 .pl-drag-handle {
   width: 12px;

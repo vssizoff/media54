@@ -14,7 +14,7 @@
  * дополнительно сразу применяются к mpv командами `player_set_*_volume`.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
+import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import { api, assetUrl } from '../api'
@@ -29,7 +29,7 @@ import {
   waveformCache,
   waveformKey
 } from '../state'
-import type { Collection, ImportProgress, LoadResult, Track } from '../types'
+import type { ArchiveProgress, Collection, ImportProgress, LoadResult, Track } from '../types'
 import Icon from '../components/Icon.vue'
 import TrackCard from '../components/TrackCard.vue'
 import ImportDialog from '../components/ImportDialog.vue'
@@ -60,6 +60,7 @@ import nextIcon from '../assets/next.svg'
 import limiterIcon from '../assets/limiter.svg'
 import monitorIcon from '../assets/monitor.svg'
 import closeIcon from '../assets/close.svg'
+import exportIcon from '../assets/export.svg'
 
 const props = defineProps<{
   collectionId: string
@@ -170,6 +171,15 @@ function onExternalCollectionChanged(e: Event) {
 const importDialog = ref<{ paths: string[]; insertIndex: number | null } | null>(null)
 const importBusy = ref(false)
 const importProgress = ref<ImportProgress | null>(null)
+const archiveProgress = ref<ArchiveProgress | null>(null)
+/** Модалка частичного экспорта выбранных треков в `.m54.zip`. */
+const exportSelection = ref<{ ids: string[]; includeReferenced: boolean } | null>(null)
+
+/** Является ли путь архивом коллекции/плейлиста Media54. */
+function isArchivePath(path: string): boolean {
+  const lower = path.toLowerCase()
+  return lower.endsWith('.m54.zip') || lower.endsWith('.m54a.zip')
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 Б'
@@ -348,20 +358,55 @@ const uuid = () =>
     ? crypto.randomUUID()
     : `id-${Date.now()}-${Math.random().toString(16).slice(2)}`
 
+/** Делит входящие пути на архивы Media54 и обычные медиафайлы. */
+function splitIncomingPaths(paths: string[]): { archives: string[]; files: string[] } {
+  const archives: string[] = []
+  const files: string[] = []
+  for (const path of paths) {
+    if (isArchivePath(path)) archives.push(path)
+    else files.push(path)
+  }
+  return { archives, files }
+}
+
+/**
+ * Точка входа для файлов из диалога «Добавить файлы» и drag-and-drop из ОС:
+ * архивы `.m54.zip` / `.m54a.zip` добавляются в текущую коллекцию как новые
+ * треки, остальные файлы проходят обычный импорт через ImportDialog.
+ */
+async function handleIncomingPaths(paths: string[], insertIndex: number | null) {
+  if (!collection.value || !paths.length || importBusy.value) return
+  const { archives, files } = splitIncomingPaths(paths)
+  if (archives.length) await runArchiveImport(archives, insertIndex)
+  if (files.length) importDialog.value = { paths: files, insertIndex }
+}
+
 async function pickFiles(insertIndex: number | null = 0) {
-  if (!collection.value) return
+  if (!collection.value || importBusy.value) return
   try {
     const picked = await openDialog({
-      title: 'Добавить файлы в коллекцию',
+      title: 'Добавить файлы или архив .m54.zip в коллекцию',
       multiple: true
     })
     if (!picked) return
     const paths = Array.isArray(picked) ? picked : [picked]
     if (!paths.length) return
-    importDialog.value = { paths, insertIndex }
+    await handleIncomingPaths(paths, insertIndex)
   } catch (e) {
     flash(`Не удалось открыть диалог выбора файлов: ${e}`)
   }
+}
+
+/** Переносит только что добавленные элементы в позицию insertIndex. */
+async function placeNewItems(beforeIds: Set<string>, insertIndex: number | null) {
+  if (!collection.value || insertIndex == null) return
+  const col = collection.value
+  const added = col.items.filter(i => !beforeIds.has(i.id))
+  if (!added.length) return
+  col.items = col.items.filter(i => beforeIds.has(i.id))
+  const at = Math.max(0, Math.min(insertIndex, col.items.length))
+  col.items.splice(at, 0, ...added)
+  await flushSave()
 }
 
 /**
@@ -390,16 +435,7 @@ async function runImport(
   try {
     await api.importFiles(props.collectionId, paths, mode, props.windowLabel)
     await reload()
-    if (collection.value && insertIndex != null) {
-      const col = collection.value
-      const added = col.items.filter(i => !beforeIds.has(i.id))
-      if (added.length) {
-        col.items = col.items.filter(i => beforeIds.has(i.id))
-        const at = Math.max(0, Math.min(insertIndex, col.items.length))
-        col.items.splice(at, 0, ...added)
-        await flushSave()
-      }
-    }
+    await placeNewItems(beforeIds, insertIndex)
     void refreshSummaries()
     flash(`Импортировано файлов: ${paths.length}`)
   } catch (e) {
@@ -417,11 +453,83 @@ async function runImport(
   }
 }
 
+/** Импорт архивов Media54 как новых треков в существующую коллекцию. */
+async function runArchiveImport(archives: string[], insertIndex: number | null) {
+  if (!collection.value) return
+  importBusy.value = true
+  archiveProgress.value = {
+    collectionId: props.collectionId,
+    phase: 'import',
+    done: 0,
+    total: 0
+  }
+  const beforeIds = new Set(collection.value.items.map(i => i.id))
+  let added = 0
+  try {
+    for (const zipPath of archives) {
+      added += await api.importArchiveIntoCollection(props.collectionId, zipPath)
+    }
+    await reload()
+    await placeNewItems(beforeIds, insertIndex)
+    void refreshSummaries()
+    flash(added ? `Добавлено треков из архива: ${added}` : 'В архиве нет треков')
+  } catch (e) {
+    error.value = `Ошибка импорта архива: ${e}`
+    flash(`Ошибка импорта архива: ${e}`)
+    try {
+      await reload()
+    } catch {
+      /* ignore */
+    }
+  } finally {
+    importBusy.value = false
+    archiveProgress.value = null
+  }
+}
+
 async function onImportConfirm(mode: 'copy' | 'reference') {
   const dialog = importDialog.value
   importDialog.value = null
   if (!dialog) return
   await runImport(dialog.paths, mode, dialog.insertIndex)
+}
+
+/* --------------------------- Экспорт выбранных ------------------------- */
+function requestExportSelected(ids: string[]) {
+  if (!ids.length) return
+  exportSelection.value = { ids: [...new Set(ids)], includeReferenced: true }
+}
+
+async function confirmExportSelected() {
+  const req = exportSelection.value
+  exportSelection.value = null
+  if (!req || !collection.value) return
+  const base = collection.value.title.replace(/[\\/:*?"<>|]+/g, '_')
+  const allSelected = req.ids.length === collection.value.items.length
+  const suffix = allSelected ? '' : ` — выбранные (${req.ids.length})`
+  try {
+    const dest = await saveDialog({
+      title: 'Экспорт выбранных треков в архив',
+      defaultPath: `${base}${suffix}.m54.zip`,
+      filters: [{ name: 'Архив Media54', extensions: ['m54.zip', 'zip'] }]
+    })
+    if (!dest) return
+    importBusy.value = true
+    archiveProgress.value = {
+      collectionId: props.collectionId,
+      phase: 'export',
+      done: 0,
+      total: 0
+    }
+    await api.exportArchive(props.collectionId, dest, req.includeReferenced, req.ids)
+    flash(`Экспортировано треков: ${req.ids.length}`)
+  } catch (e) {
+    error.value = `Ошибка экспорта: ${e}`
+    flash(`Ошибка экспорта: ${e}`)
+  } finally {
+    importBusy.value = false
+    archiveProgress.value = null
+  }
 }
 
 async function refreshSummaries() {
@@ -485,6 +593,13 @@ const contextItems = computed<ContextMenuItem[]>(() => {
         if (item) renameTarget.value = { id: item.id, value: item.title }
       }
     },
+    {
+      label: targets.length > 1 ? `Экспорт выбранных (${targets.length})` : 'Экспорт трека в архив',
+      icon: exportIcon,
+      disabled: !targets.length || importBusy.value,
+      action: () => requestExportSelected(targets)
+    },
+    { separator: true, label: '' },
     {
       label: targets.length > 1 ? `Удалить выбранные (${targets.length})` : 'Удалить',
       danger: true,
@@ -640,10 +755,7 @@ async function setupOsDrop() {
         if (paths.length) {
           // Если отпустить вне списка треков — импортируем в начало/конец
           // безопасно: в конец, как раньше; внутри списка — в точное место.
-          importDialog.value = {
-            paths,
-            insertIndex: index ?? items.value.length
-          }
+          void handleIncomingPaths(paths, index ?? items.value.length)
         }
       }
     })
@@ -950,9 +1062,16 @@ function onImportProgressEvent(e: Event) {
   }
 }
 
+function onArchiveProgressEvent(e: Event) {
+  const detail = (e as CustomEvent).detail as ArchiveProgress | undefined
+  if (detail?.collectionId !== props.collectionId) return
+  archiveProgress.value = detail
+}
+
 onMounted(async () => {
   window.addEventListener('media54:collection-changed', onExternalCollectionChanged)
   window.addEventListener('media54:import-progress', onImportProgressEvent)
+  window.addEventListener('media54:archive-progress', onArchiveProgressEvent)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
   void setupOsDrop()
@@ -964,6 +1083,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('media54:collection-changed', onExternalCollectionChanged)
   window.removeEventListener('media54:import-progress', onImportProgressEvent)
+  window.removeEventListener('media54:archive-progress', onArchiveProgressEvent)
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('beforeunload', onBeforeUnload)
   document.body.classList.remove('drop-active')
@@ -998,7 +1118,15 @@ onBeforeUnmount(() => {
           <div v-if="importBusy" class="import-status">
             <div class="import-status-row">
               <span class="import-status-text">
-                {{ importProgress ? importStatusDetail(importProgress) : 'Импорт…' }}
+                {{
+                  importProgress
+                    ? importStatusDetail(importProgress)
+                    : archiveProgress
+                      ? `${archiveProgress.phase === 'export' ? 'Экспорт архива' : 'Импорт архива'}: ${
+                          archiveProgress.done
+                        } / ${archiveProgress.total || '…'}`
+                      : 'Импорт…'
+                }}
               </span>
               <span v-if="importProgress" class="import-status-percent">
                 {{ importOverallPercent(importProgress) }}%
@@ -1007,10 +1135,26 @@ onBeforeUnmount(() => {
             <div class="import-progress-bar">
               <div
                 class="import-progress-fill"
-                :style="{ width: `${importProgress ? importOverallPercent(importProgress) : 0}%` }"
+                :style="{
+                  width: `${
+                    importProgress
+                      ? importOverallPercent(importProgress)
+                      : archiveProgress && archiveProgress.total
+                        ? Math.round((archiveProgress.done / archiveProgress.total) * 100)
+                        : 0
+                  }%`
+                }"
               />
             </div>
           </div>
+          <button
+            v-if="selected.size"
+            class="btn small"
+            :disabled="importBusy"
+            @click="requestExportSelected([...selected])"
+          >
+            <Icon class="btn-icon" :src="exportIcon" /> Экспорт выбранных ({{ selected.size }})
+          </button>
           <button
             v-if="selected.size"
             class="btn small danger"
@@ -1336,6 +1480,36 @@ onBeforeUnmount(() => {
       @confirm="confirmDelete"
       @cancel="deleteConfirm = null"
     />
+
+    <!-- Экспорт выбранных треков -->
+    <Teleport to="body">
+      <div v-if="exportSelection" class="modal-backdrop" @click.self="exportSelection = null">
+        <div class="modal export-modal">
+          <header class="modal-head">
+            <h2>Экспорт выбранных ({{ exportSelection.ids.length }})</h2>
+            <button class="icon-btn" aria-label="Закрыть" @click="exportSelection = null">
+              <Icon :src="closeIcon" />
+            </button>
+          </header>
+          <div class="modal-body">
+            <p class="muted">
+              Выбранные треки будут сохранены в отдельный архив <code>.m54.zip</code> с
+              манифестом, файлами, превью и waveform.
+            </p>
+            <label class="export-check-row">
+              <input v-model="exportSelection.includeReferenced" type="checkbox" />
+              <span>Включить в архив файлы, хранящиеся по ссылке (reference)</span>
+            </label>
+          </div>
+          <footer class="modal-foot">
+            <button class="btn ghost" @click="exportSelection = null">Отмена</button>
+            <button class="btn primary" @click="confirmExportSelected">
+              Выбрать файл и экспортировать
+            </button>
+          </footer>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- Переименование трека/метки из контекстного меню -->
     <Teleport to="body">
@@ -1830,6 +2004,26 @@ onBeforeUnmount(() => {
   width: 100%;
   font-size: 15px;
   padding: 9px 12px;
+}
+.export-modal {
+  width: min(520px, 92vw);
+}
+.export-modal code {
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+.export-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 14px 0 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+.export-check-row input {
+  margin-top: 2px;
 }
 @media (max-width: 920px) {
   .panel-columns {
